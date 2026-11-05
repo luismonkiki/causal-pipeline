@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Entornos
+.venv/
+venv/
+env/
+.env
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Resultados y datos generados
+results/
+data/raw/
+data/processed/
+*.parquet
+
+# Archivos comprimidos del pipeline original
+*.tar.gz
+causal_pipeline.tar*.gz
+
+# Herramientas
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.vscode/
+.idea/
+
+# Sistema
+.DS_Store
+Thumbs.db
+desktop.ini
