@@ -20,7 +20,7 @@ from .level_a import CaseResult
 logger = logging.getLogger("causal_pipeline.benchmarks")
 
 COLUMNS = ["level", "case", "seed", "metric", "value", "threshold", "comparator", "status",
-           "baseline_best", "baseline_value", "runtime_s", "notes"]
+           "baseline_best", "baseline_value", "runtime_s", "notes", "p0"]
 SNAPSHOT_PATH = Path(__file__).resolve().parent / "snapshot.json"
 SNAPSHOT_TOL = 0.05
 PACKAGES = ["numpy", "pandas", "scipy", "scikit-learn", "causal-learn", "lingam", "tigramite",
@@ -65,7 +65,7 @@ def run_cases(level: str, cases: Sequence[str] | None = None, seeds: int | None 
                          "baseline_value": np.nan, "runtime_s": round(time.perf_counter() - t0, 2),
                          "notes": f"{type(exc).__name__}: {exc} | " +
                                   traceback.format_exc(limit=2).replace("\n", " "), "p0": True})
-    return pd.DataFrame(rows, columns=COLUMNS + ["p0"])
+    return pd.DataFrame(rows, columns=COLUMNS)
 
 
 def apply_snapshot(df: pd.DataFrame, snapshot: dict | None, tol: float = SNAPSHOT_TOL) -> pd.DataFrame:

@@ -20,3 +20,7 @@ plcg→Plcg, p44/42→Erk, pakts473→Akt, pjnk→Jnk; PIP2, PIP3, PKA, PKC, P38
 Las redes bnlearn (asia, child, alarm, ecoli70, magic-niab) se leen de los `.bif.gz`/`.json`
 incluidos en la wheel de `pgmpy` 1.1.2 mediante `get_example_model` (sin red).
 `statsmodels.datasets.macrodata` viene incluido en `statsmodels`.
+
+Nota (B1): el protocolo de 853 filas toma las **primeras 853 filas** de `cyto_full_data.csv`
+como la condición observacional CD3/CD28. El CSV no trae columna de condición, así que esa
+correspondencia **no está verificada** (lit/03 §1.2 la marca [n/v]).
