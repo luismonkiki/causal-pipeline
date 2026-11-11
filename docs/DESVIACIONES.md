@@ -10,7 +10,7 @@ reporte del banco con su diagnóstico.
 |---|---|---|
 | R2 | Opción **(a)**: `dowhy>=0.14,<0.15` con `networkx 3.6.1` y `pydot 4.0.1` | `tests/test_dowhy_integration.py` pasa (backdoor `{'C'}`, efecto 1.62 ± 0.1). |
 | R13 | PC con `uc_rule=1` = **maxP** (Ramsey 2016) | Corregido en REV1-9: en causal-learn `uc_rule=1` es maxP (orienta X–Z–Y como colisor si el separador de p-valor máximo no contiene Z); `pc()` no ofrece la regla «conservadora». Se mantiene maxP, como pedía la SPEC. Registrado en `config["pc_uc_rule"]`. |
-| R11 | Tras el z-score los datos se redondean a 12 decimales (`config["standardize"]["round_decimals"]`) | REV1-1: sin redondeo, la diferencia de coma flotante (máx. 1.8e−15) entre z(datos) y z(datos reescalados) hacía que BOSS rompiera empates de otra forma con ruido Laplace. Con el redondeo, `test_scale_invariance_standardized[laplace]` y el caso A6b (ER Laplace, DirectLiNGAM y BOSS activos) dan tablas idénticas. |
+| R11 | Tras el z-score los datos se redondean a **10 decimales** (`config["standardize"]["round_decimals"]`); la invariancia de escala es **probabilística, no exacta** | Ver la sección «R11 — invariancia de escala por redondeo». |
 | R12 | Las llamadas a lingam se ejecutan con el `np.random` global sembrado y restaurado | REV1-2: `VARLiNGAM.bootstrap` remuestrea con `sklearn.utils.resample` sin `random_state`. |
 | R15 | DirectLiNGAM: prohibir `a-->b` se traduce en `pk[b, a] = 0` | En lingam `0` significa «no hay camino dirigido a ⇝ b», más fuerte que «no hay arista». Documentado en `PriorKnowledge.to_lingam_matrix`. |
 | R15 | Aristas no dirigidas entre niveles distintos se orientan según el prior | Si solo un sentido viola el prior, la arista no dirigida se orienta en el sentido permitido y lleva `flags=oriented_by_prior`. |
@@ -21,6 +21,30 @@ reporte del banco con su diagnóstico.
 | R25 | En modo series la estimación usa solo la parte contemporánea del consenso, con aviso explícito | La estimación de IRF queda fuera de alcance. |
 
 ## 2. Desviaciones con evidencia
+
+### R11 — invariancia de escala por redondeo (REV1-1, REV2-1)
+
+El z-score tiene un error de coma flotante de ~1e-15, y BOSS y GES rompen empates de forma
+distinta ante perturbaciones de ese tamaño (contraejemplo del REVISOR: `generate_static_dgp(
+n=1000, p=8, seed=1, noise="laplace")` con escala `10**default_rng(1).uniform(-2, 2, 8)`).
+Tras estandarizar se redondea a `STANDARDIZE_DECIMALS` decimales. Medición del REVISOR
+(review_02 §3) en 200 configuraciones Laplace (datos × escala), comparando la entrada a los
+algoritmos:
+
+| Redondeo | Valores distintos (total) | Configuraciones con algún valor distinto |
+|---|---|---|
+| sin redondeo | todos | 200/200 |
+| 12 decimales | 121 | 95/200 (47 %) |
+| **10 decimales (elegido)** | 0 | **0/200** |
+| 8 decimales | 0 | 0/200 |
+
+Se eligen 10 decimales porque es el redondeo más fino con 0/200. Una perturbación de 1e-10 está
+muchos órdenes por debajo del error de muestreo (~1/√n). **La garantía es probabilística:**
+ningún redondeo asegura invariancia exacta con un factor arbitrario. Queda una probabilidad de
+orden n·p·1e-15/1e-10 de que algún valor caiga en una frontera de la rejilla. Tests que lo
+protegen: `test_scale_invariance_reviewer_counterexample` y `test_standardize_rounding_input_identical`
+(las mismas 200 configuraciones). Ambos fallan sin redondeo y el segundo falla con 12 decimales
+(comprobado con mutantes en una copia del repo).
 
 ### R18 — regla de VARLiNGAM con p·(lags+1)
 

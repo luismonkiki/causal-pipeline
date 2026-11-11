@@ -96,6 +96,10 @@ res = discover(df, prior=prior)
 evaluate(res, verdad)   # skeleton_f1, orient_f1, shd, auprc_*, parent_aid, …
 ```
 
+**Escala:** con `standardize=True` (por defecto) los datos se estandarizan y redondean a 10
+decimales, con lo que reescalar columnas no cambia la tabla. Esta invariancia es
+**probabilística, no exacta** (ver `docs/DESVIACIONES.md`, R11).
+
 **Importante:** `adjacency_freq` es **estabilidad bajo remuestreo** (submuestreo sin
 reemplazo en tabular; Bagged-PCMCI+ por bloques y bootstrap de residuos de VARLiNGAM en
 series), no una probabilidad de que la relación sea causal.

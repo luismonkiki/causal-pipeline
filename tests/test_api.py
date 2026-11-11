@@ -52,6 +52,49 @@ def test_mode_auto_datetime():
     assert r.mode == "timeseries"
 
 
+def _reviewer_counterexample():
+    """Contraejemplo de review_02 (falla sin redondeo): Laplace, semilla 1."""
+    d = generate_static_dgp(n=1000, p=8, seed=1, noise="laplace").data
+    return d, d * (10 ** np.random.default_rng(1).uniform(-2, 2, 8))
+
+
+def test_scale_invariance_reviewer_counterexample():
+    d, sc = _reviewer_counterexample()
+    drop = ["strength", "p_value"]
+    a = discover(d, n_bootstrap=5, seed=0).edges.drop(columns=drop)
+    b = discover(sc, n_bootstrap=5, seed=0).edges.drop(columns=drop)
+    pd.testing.assert_frame_equal(a, b)
+
+
+def _scale_configs(n_data=40, n_scales=5):
+    for s in range(n_data):
+        d = generate_static_dgp(n=1000, p=8, seed=s, noise="laplace").data
+        for k in range(n_scales):
+            yield d, d * (10 ** np.random.default_rng(1000 * s + k).uniform(-2, 2, d.shape[1]))
+
+
+def test_standardize_rounding_input_identical():
+    """200 configuraciones (40 datos × 5 escalas): la entrada a los algoritmos es idéntica."""
+    from causal_pipeline.api import _standardize
+    bad = 0
+    for d, sc in _scale_configs():
+        za, _ = _standardize(d)
+        zb, _ = _standardize(sc)
+        bad += not np.array_equal(za.to_numpy(), zb.to_numpy())
+    assert bad == 0, f"{bad}/200 configuraciones con entrada distinta"
+
+
+def test_discover_leaves_global_rng_intact():
+    import random
+    d = generate_static_dgp(n=500, p=5, seed=0, noise="laplace").data
+    np.random.seed(5); random.seed(5)
+    ns, ps = np.random.get_state(), random.getstate()
+    discover(d, n_bootstrap=3, seed=0)
+    ns2 = np.random.get_state()
+    assert ps == random.getstate()
+    assert ns[0] == ns2[0] and np.array_equal(ns[1], ns2[1]) and ns[2:] == ns2[2:]
+
+
 @pytest.mark.parametrize("noise", ["gaussian", "laplace"])
 @pytest.mark.parametrize("seed", [1, 3])
 def test_scale_invariance_standardized(noise, seed):

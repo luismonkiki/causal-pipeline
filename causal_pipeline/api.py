@@ -122,7 +122,19 @@ def _json_default(o: Any):
 
 # ── Preparación de datos ────────────────────────────────
 
-STANDARDIZE_DECIMALS = 12
+# Invariancia de escala PROBABILÍSTICA (no exacta): el z-score tiene error de coma flotante
+# ~1e-15; redondear a 10 decimales hace que z(datos) y z(datos·c) coincidan salvo que algún
+# valor caiga a <1e-15 de una frontera de la rejilla 1e-10 (0/200 configuraciones medidas).
+STANDARDIZE_DECIMALS = 10
+
+
+def _standardize(df: pd.DataFrame, decimals: int | None = None) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """z-score por columna redondeado a ``decimals`` (R11). Devuelve (datos, info)."""
+    decimals = STANDARDIZE_DECIMALS if decimals is None else decimals
+    X = df.astype(float)
+    mu, sd = X.mean(), X.std(ddof=0)
+    Z = ((X - mu) / sd).round(decimals)
+    return Z, {"applied": True, "mean": mu.to_dict(), "std": sd.to_dict(), "round_decimals": decimals}
 
 
 def _validate_params(n_bootstrap: int, alpha: float, min_stability: float,
@@ -317,12 +329,9 @@ def discover(
     std_info: dict[str, Any] = {"applied": False}
     Xdf = df.astype(float)
     if standardize and not discrete:
-        mu, sd = Xdf.mean(), Xdf.std(ddof=0)
-        # Se redondea a 12 decimales: elimina el ruido de coma flotante (~1e-15) que hace
-        # que BOSS/GES rompan empates de forma distinta tras reescalar (R11).
-        Xdf = ((Xdf - mu) / sd).round(STANDARDIZE_DECIMALS)
-        std_info = {"applied": True, "mean": mu.to_dict(), "std": sd.to_dict(),
-                    "round_decimals": STANDARDIZE_DECIMALS}
+        # Redondeo: evita que el ruido de coma flotante (~1e-15) haga que BOSS/GES rompan
+        # empates de forma distinta tras reescalar (R11; invariancia probabilística).
+        Xdf, std_info = _standardize(Xdf)
     X = Xdf.to_numpy(dtype=float) if not discrete else df.to_numpy(dtype=int)
     n = X.shape[0]
 
