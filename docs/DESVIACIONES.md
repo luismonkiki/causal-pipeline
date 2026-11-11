@@ -122,7 +122,10 @@ bnlearn de 17 aristas, antes del redondeo de REV1-1):
 | Consenso, 0.8 | 18 | 8 | 19 | 0.46 |
 | Consenso por defecto, 853 filas observacionales | 6 | 6 | 11 | 0.52 |
 
-Tras REV1-1 el consenso agrupado da SHD 21 y F1 0.57; con 853 filas, SHD 11.
+Con el redondeo a 12 decimales (REV1-1) el consenso agrupado daba SHD 21 y F1 0.57. Con 10
+decimales (REV2-1) da SHD 23 y F1 0.53, igual que sin redondeo. En ambos casos, con 853 filas
+el SHD es 11. Que el resultado cambie con perturbaciones de 1e-12 confirma la sensibilidad de
+BOSS a empates (sugerencia S1 del REVISOR).
 
 ## 3. Claves eliminadas de `configs/default.yaml` por no implementadas (R26b)
 
