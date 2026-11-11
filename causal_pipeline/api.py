@@ -56,6 +56,7 @@ class Budget:
     n_bootstrap_large: int = 20
     preselect_max_parents: int = 10
     time_limit_s: float | None = 600
+    max_vars_discrete_permutation: int = 10  # extensión: BOSS/GRaSP con BDeu solo si p ≤ este valor
 
 
 @dataclass
@@ -305,6 +306,10 @@ def discover(
             continue
         if mode == "tabular" and p > budget.max_vars_full and a in HEAVY_TABULAR:
             failures[a] = f"omitido: presupuesto (p={p} > max_vars_full={budget.max_vars_full})"
+            continue
+        if discrete and a in ("boss", "grasp") and p > budget.max_vars_discrete_permutation:
+            failures[a] = (f"omitido: presupuesto (BDeu en {a} con p={p} > "
+                           f"max_vars_discrete_permutation={budget.max_vars_discrete_permutation})")
             continue
         if a == "varlingam" and p * (eff_tau + 1) > budget.varlingam_param_ratio * n:
             failures[a] = (f"omitido: presupuesto (p·lags > ratio·T): p·(lags+1)={p * (eff_tau + 1)} > "
