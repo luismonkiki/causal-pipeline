@@ -1,201 +1,103 @@
 # ============================================================
 # Pipeline de Causalidad Defendible — Configuración Principal
 # ============================================================
-# Cada ejecución se rastrea hasta: versión del dataset, grafo
-# candidato, estimando, adjustment set, algoritmo nuisance,
-# seeds, folds, hiperparámetros y prueba de robustez.
+# Solo contiene claves que el código consume (ver config.validate, R26b).
+# Las claves eliminadas por no estar implementadas se listan en
+# docs/DESVIACIONES.md.
 
 project:
   name: "macro_monetary_policy"
   seed: 42
-  n_jobs: -1              # -1 = todos los cores
-  output_dir: "results/"
+  n_jobs: 1               # se registra; la ejecución es secuencial en esta versión
+  output_dir: "results/"  # relativo al directorio de trabajo del usuario
   log_level: "INFO"
 
-# ── Etapa 1: Definir el estimando ──────────────────────────
+# ── Etapa 1: Estimando ─────────────────────────────────────
 estimand:
   treatment: "policy_rate_shock"
   outcome: "employment"
-  horizon: 12              # meses
-  target: "ATE"            # ATE | ATT | CATE | IRF
-  population: "all"
   description: >
     Efecto causal de un aumento de 100 pb en la tasa de política
-    sobre empleo manufacturero estatal a 12 meses.
+    sobre empleo manufacturero estatal.
 
-# ── Etapa 2: Conocimiento previo ───────────────────────────
+# ── Etapa 2: Conocimiento previo (llega a discover, R15) ────
 prior_knowledge:
-  forbidden_edges:
-    - ["employment", "policy_rate"]        # empleo no causa tasa contemporáneamente
-    - ["gdp", "policy_rate"]
-  required_edges:
-    - ["policy_rate", "exchange_rate"]
-    - ["policy_rate", "credit"]
-  tier_ordering:                            # orden temporal/institucional
-    - ["policy_rate"]
-    - ["credit", "exchange_rate", "money_supply"]
-    - ["investment", "consumption"]
-    - ["gdp", "employment", "inflation"]
+  forbidden_edges: []      # [["employment", "policy_rate"], ...]  (a, b) prohíbe a-->b
+  required_edges: []       # [["policy_rate", "credit"], ...]
+  tier_ordering: []        # [["policy_rate"], ["credit"], ["gdp", "employment"]]
 
-# ── Etapa 3: XAI como exploración ─────────────────────────
+# ── Etapa 3: XAI como exploración ──────────────────────────
 exploration:
-  models:
-    - "xgboost"
-    - "random_forest"
-    - "elastic_net"
-  xai_methods:
-    - "shap"
-    - "ale"
-  shap_as_soft_prior: true    # no eliminar variables con baja importancia si la teoría dice confounder
+  enabled: true
+  models: ["xgboost", "random_forest", "elastic_net"]
+  xai_methods: ["shap"]
+  shap_as_soft_prior: true
   n_top_features: 30
 
-# ── Etapa 4: Causal Discovery ─────────────────────────────
+# ── Etapa 4: Descubrimiento causal (discover) ──────────────
 discovery:
-  # --- Tabulares ---
-  tabular_algorithms:
-    pc:
-      alpha: 0.05
-      indep_test: "fisherz"      # fisherz | kci | chisq
-    fci:
-      alpha: 0.05
-      indep_test: "fisherz"
-    ges:
-      score_func: "local_score_BIC"
-    lingam:
-      method: "direct"           # direct | ica
-
-  # --- Series temporales ---
+  alpha: 0.01
+  tau_max: 3                # series; el presupuesto R18 puede reducirlo
+  transform: "none"         # series: none | diff | auto
+  tabular_algorithms: ["pc", "boss", "ges", "directlingam"]
   timeseries_algorithms:
-    pcmciplus:
-      tau_max: 12
-      pc_alpha: 0.05
-      cond_ind_test: "ParCorr"   # ParCorr | GPDC | CMIknn
-    bagged_pcmciplus:
-      tau_max: 12
-      n_bootstrap: 200
-      pc_alpha: 0.05
-    var_lingam:
-      lags: 12
-
-  # --- Ensemble ---
+    pcmciplus: {}
+    varlingam: {}
+    bagged_pcmciplus:       # el bootstrap por bloques de PCMCI+ (R12)
+      n_bootstrap: 50
   ensemble:
-    method: "frequency"          # frequency | intersection | union
-    min_agreement: 0.6           # proporción mínima de algoritmos que deben acordar un edge
-    bootstrap_repetitions: 200
-    propagate_graph_uncertainty: true   # ← componente más original del pipeline
+    min_agreement: 0.5      # → min_stability
+    bootstrap_repetitions: 50   # → n_bootstrap (tabular: submuestras)
 
-# ── Etapa 5: Incertidumbre del grafo ──────────────────────
+# ── Etapa 5: Incertidumbre del grafo ───────────────────────
 graph_uncertainty:
-  enumerate_dags: true           # enumerar DAGs compatibles con CPDAG/PAG
-  max_dags: 100                  # límite de DAGs a evaluar
-  report_effect_range: true      # reportar [efecto_min, efecto_max] sobre todos los DAGs
-  metrics:
-    - "shd"
-    - "f1_skeleton"
-    - "f1_orientation"
-    - "adjustment_id_distance"   # gadjid
+  enumerate_dags: true      # enumera la MEC del CONSENSO (R8)
+  max_dags: 100
+  report_effect_range: true
 
-# ── Etapa 6: Identificación ───────────────────────────────
-identification:
-  strategies:
-    - "backdoor"
-    - "instrumental_variable"
-    - "frontdoor"
-  dowhy:
-    test_all_valid_adjustment_sets: true
-
-# ── Etapa 7: Estimación (triangulación) ───────────────────
+# ── Etapas 6–7: Identificación y estimación ────────────────
 estimation:
   dml:
-    model_class: "PLR"           # PLR | PLIV | IRM | IIVM
+    model_class: "PLR"
     learners:
-      ml_l: ["elastic_net", "random_forest", "gradient_boosting"]
-      ml_m: ["elastic_net", "random_forest", "gradient_boosting"]
+      ml_l: ["elastic_net"]
+      ml_m: ["elastic_net"]
     n_folds: 5
-    n_rep: 10                    # repeticiones de cross-fitting
-
+    n_rep: 10
   causal_forest:
     enabled: true
     n_trees: 2000
-    honesty: true
-    estimate_ate: true           # doubly robust ATE además de CATE
-
   tmle:
-    enabled: true
-    # Requiere R: tmle3 + sl3
-    superlearner_libs:
-      - "glmnet"
-      - "ranger"
-      - "xgboost"
-
-  dml_irf:
-    enabled: false               # DML para impulse responses (Ballinari & Wehrli)
-    max_horizon: 24
-
+    enabled: true           # requiere R; si no está, se informa y se omite
   triangulation:
-    compare: ["dml", "tmle", "causal_forest"]
-    divergence_threshold: 0.5    # si |θ_dml - θ_tmle| / se > threshold → alarma
+    divergence_threshold: 0.5
 
-# ── Etapa 8: Refutación y robustez ────────────────────────
+# ── Etapa 8: Robustez ─────────────────────────────────────
 robustness:
-  placebo_treatment: true
-  placebo_outcome: true
-  random_common_cause: true
-  subset_refutation: true
-  bootstrap_graph:
-    enabled: true
-    n_bootstrap: 200
-  sensitivity:
-    method: "e_value"            # e_value | rosenbaum_bounds
-  alternative_adjustment_sets: true
   external_validation:
     enabled: false
-    strategy: null               # iv | did | rdd — cuando haya un diseño cuasiexperimental disponible
 
 # ── Simulaciones (DGP) ────────────────────────────────────
 simulation:
   enabled: true
-  n_replications: 100            # 100 para exploración, 500 para paper
   scenarios:
-    static_highdim:
-      n_samples: [500, 1000, 5000]
-      n_variables: [10, 30, 100]
-      edge_density: 2.0          # grado esperado
-      nonlinear_fraction: [0.0, 0.3, 0.7]
-      noise: "gaussian"          # gaussian | laplace | student_t
-      hidden_confounders_frac: [0.0, 0.15, 0.30]
-
     bad_controls:
-      # DAG: C→T→M→Y, T→K←U→Y
       enabled: true
       control_sets:
-        - ["C"]                  # correcto
-        - ["C", "M"]            # mediador — sesga
-        - ["C", "K"]            # collider — sesga
-        - ["C", "M", "K"]      # ambos errores
-
+        - ["C"]
+        - ["C", "M"]
+        - ["C", "K"]
+        - ["C", "M", "K"]
     timeseries:
-      n_timepoints: [200, 500, 1000]
-      n_variables: [5, 10, 20]
-      max_lag: [3, 6, 12]
-      autocorrelation: ["none", "moderate", "strong"]
       nonstationarity: ["none", "drift", "structural_break", "regime_switching"]
-      regime_change_frac: [0.0, 0.2, 0.5]
-
-    panel:
-      n_units: [50, 200, 500]
-      n_periods: [20, 50]
-      fixed_effects: true
-      staggered_adoption: true
-      parallel_trends_violation: [0.0, 0.05, 0.10]
 
 # ── Datos reales ──────────────────────────────────────────
 real_data:
   fred_md:
     enabled: true
     url: "https://files.stlouisfed.org/files/htdocs/fred-md/monthly/current.csv"
-    transform_codes: true        # aplicar transformaciones de estacionariedad
+    transform_codes: true
     variables_of_interest:
       treatment: "FEDFUNDS"
       outcome: "PAYEMS"
-      candidates: "all"          # o lista explícita
+      candidates: "all"

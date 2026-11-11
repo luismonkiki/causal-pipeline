@@ -29,8 +29,16 @@ class EvidenceLevel(IntEnum):
     """Escala de evidencia causal."""
     ML_CORRELATION = 1
     DISCOVERED_STRUCTURE = 2
-    IDENTIFIED_ESTIMATED = 3
-    TRIANGULATED_ROBUST = 4
+    ESTIMATED_UNREFUTED = 3
+    IDENTIFIED_ESTIMATED = 4
+    TRIANGULATED_ROBUST = 5
+
+    @property
+    def label(self) -> str:
+        return {
+            1: "CORRELACIÓN ML", 2: "ESTRUCTURA DESCUBIERTA", 3: "ESTIMADA SIN REFUTAR",
+            4: "IDENTIFICADA Y ESTIMADA", 5: "TRIANGULADA Y ROBUSTA",
+        }[int(self)]
 
 
 @dataclass
@@ -253,42 +261,33 @@ def assess_evidence_level(
     external_validation: bool = False,
 ) -> tuple[EvidenceLevel, str]:
     """
-    Evalúa el nivel de evidencia causal alcanzado.
+    Evalúa el nivel de evidencia causal con los flags REALES de la ejecución.
 
-    No binario — niveles de evidencia.
+    - Sin identificación exitosa no se pasa de ESTRUCTURA DESCUBIERTA.
+    - Con 0 refutaciones ejecutadas el máximo es ESTIMADA SIN REFUTAR [Aud#11].
     """
-    if external_validation and triangulation_agrees and refutations_passed >= total_refutations * 0.8:
-        level = EvidenceLevel.TRIANGULATED_ROBUST
-        msg = (
-            "Evidencia TRIANGULADA Y ROBUSTA: la relación fue recuperada "
-            "por múltiples algoritmos, identificada bajo supuestos explícitos, "
-            "estimada con convergencia entre estimadores, y validada "
-            "con un diseño cuasiexperimental independiente."
-        )
-    elif has_identification and has_estimation:
-        if refutations_passed >= total_refutations * 0.6:
-            level = EvidenceLevel.IDENTIFIED_ESTIMATED
-            msg = (
-                "Evidencia IDENTIFICADA Y ESTIMADA: efecto bajo supuestos "
-                "explícitos, con la mayoría de refutaciones superadas."
-            )
-        else:
-            level = EvidenceLevel.IDENTIFIED_ESTIMATED
-            msg = (
-                "Evidencia IDENTIFICADA Y ESTIMADA, pero varias refutaciones "
-                "fallaron. Interpretar con cautela."
-            )
-    elif has_discovery:
-        level = EvidenceLevel.DISCOVERED_STRUCTURE
-        msg = (
-            "ESTRUCTURA DESCUBIERTA: hipótesis causal con incertidumbre. "
-            "Falta identificación formal y/o estimación robusta."
-        )
-    else:
-        level = EvidenceLevel.ML_CORRELATION
-        msg = "Correlación ML: asociación predictiva, no causal."
-
-    return level, msg
+    if not (has_identification and has_estimation):
+        if has_discovery:
+            return EvidenceLevel.DISCOVERED_STRUCTURE, (
+                "ESTRUCTURA DESCUBIERTA: hipótesis causal con incertidumbre. "
+                "Falta identificación formal y/o estimación.")
+        return EvidenceLevel.ML_CORRELATION, "Correlación ML: asociación predictiva, no causal."
+    if total_refutations <= 0:
+        return EvidenceLevel.ESTIMATED_UNREFUTED, (
+            "ESTIMADA SIN REFUTAR: efecto identificado y estimado bajo supuestos explícitos, "
+            "pero no se ejecutó ninguna refutación.")
+    frac = refutations_passed / total_refutations
+    if external_validation and triangulation_agrees and frac >= 0.8:
+        return EvidenceLevel.TRIANGULATED_ROBUST, (
+            "Evidencia TRIANGULADA Y ROBUSTA: identificada, estimada con convergencia entre "
+            "estimadores, refutaciones superadas y validación cuasiexperimental independiente.")
+    if frac >= 0.6:
+        return EvidenceLevel.IDENTIFIED_ESTIMATED, (
+            f"Evidencia IDENTIFICADA Y ESTIMADA: {refutations_passed}/{total_refutations} "
+            "refutaciones superadas.")
+    return EvidenceLevel.IDENTIFIED_ESTIMATED, (
+        f"Evidencia IDENTIFICADA Y ESTIMADA, pero solo {refutations_passed}/{total_refutations} "
+        "refutaciones superadas. Interpretar con cautela.")
 
 
 def generate_robustness_report(
