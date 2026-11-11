@@ -34,8 +34,9 @@ FAMILIES: dict[str, tuple[str, ...]] = {
 }
 FAMILY_OF = {a: f for f, members in FAMILIES.items() for a in members}
 
-# PC: uc_rule=1 = regla conservadora de causal-learn (orienta un triple no
-# protegido como colisor solo si ningún separador contiene al nodo central).
+# PC: uc_rule=1 = regla maxP de causal-learn (Ramsey 2016): un triple no protegido
+# X–Z–Y se orienta como colisor si el conjunto separador de p-valor máximo no contiene Z.
+# (causal-learn no ofrece la regla «conservadora» en pc(); 0 = sepset, 2 = definiteMaxP.)
 PC_UC_RULE = 1
 
 
@@ -76,6 +77,18 @@ def _seeded_python_random(seed: int):
         yield
     finally:
         random.setstate(state)
+
+
+@contextlib.contextmanager
+def _seeded_numpy_global(seed: int):
+    """lingam remuestrea con ``sklearn.utils.resample`` sin ``random_state`` (usa el
+    ``np.random`` global): se fija la semilla y se restaura el estado (R12)."""
+    state = np.random.get_state()
+    np.random.seed(seed)
+    try:
+        yield
+    finally:
+        np.random.set_state(state)
 
 
 def _bk(ctx: AlgoContext, names):
@@ -139,7 +152,8 @@ def run_directlingam(X: np.ndarray, names: list[str], ctx: AlgoContext) -> Causa
 
     pk = None if ctx.prior.is_empty() else ctx.prior.to_lingam_matrix(names)
     model = lingam.DirectLiNGAM(random_state=ctx.seed, prior_knowledge=pk)
-    model.fit(X)
+    with _seeded_numpy_global(ctx.seed):
+        model.fit(X)
     g = adapters.from_lingam(model.adjacency_matrix_, names, ctx.lingam_threshold)
     g.meta["causal_order"] = [names[i] for i in list(model.causal_order_)]
     return g
@@ -197,7 +211,8 @@ def _varlingam(ctx: AlgoContext):
 
 def run_varlingam(X: np.ndarray, names: list[str], ctx: AlgoContext) -> CausalGraph:
     model = _varlingam(ctx)
-    model.fit(X)
+    with _seeded_numpy_global(ctx.seed):
+        model.fit(X)
     g = adapters.from_varlingam(model.adjacency_matrices_, names, ctx.lingam_threshold)
     g.max_lag = ctx.tau_max
     return g
@@ -206,7 +221,8 @@ def run_varlingam(X: np.ndarray, names: list[str], ctx: AlgoContext) -> CausalGr
 def bootstrap_varlingam(X: np.ndarray, names: list[str], ctx: AlgoContext,
                         n_bootstrap: int, block_length: int) -> list[CausalGraph]:
     """Bootstrap nativo de VARLiNGAM (remuestreo de residuos)."""
-    res = _varlingam(ctx).bootstrap(X, n_bootstrap)
+    with _seeded_numpy_global(ctx.seed):
+        res = _varlingam(ctx).bootstrap(X, n_bootstrap)
     graphs = []
     for M in np.asarray(res.adjacency_matrices_):
         g = adapters.from_varlingam(M, names, ctx.lingam_threshold)
