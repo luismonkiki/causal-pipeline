@@ -52,14 +52,18 @@ def test_mode_auto_datetime():
     assert r.mode == "timeseries"
 
 
-def test_scale_invariance_standardized():
-    d = generate_static_dgp(n=1000, p=8, seed=3)
-    rng = np.random.default_rng(7)
+@pytest.mark.parametrize("noise", ["gaussian", "laplace"])
+@pytest.mark.parametrize("seed", [1, 3])
+def test_scale_invariance_standardized(noise, seed):
+    d = generate_static_dgp(n=1000, p=8, seed=seed, noise=noise)
+    rng = np.random.default_rng(7 + seed)
     scaled = d.data * (10 ** rng.uniform(-2, 2, d.data.shape[1]))
     drop = ["strength", "p_value"]
-    a = discover(d.data, n_bootstrap=5, seed=1).edges.drop(columns=drop)
-    b = discover(scaled, n_bootstrap=5, seed=1).edges.drop(columns=drop)
-    pd.testing.assert_frame_equal(a, b)
+    ra = discover(d.data, n_bootstrap=5, seed=1)
+    rb = discover(scaled, n_bootstrap=5, seed=1)
+    if noise == "laplace":  # todos los algoritmos por defecto corren, incluidos DirectLiNGAM y BOSS
+        assert set(ra.config["algorithms_run"]) == {"pc", "boss", "ges", "directlingam"}
+    pd.testing.assert_frame_equal(ra.edges.drop(columns=drop), rb.edges.drop(columns=drop))
 
 
 def test_standardize_recorded():
@@ -81,6 +85,66 @@ def test_reproducible():
     a = discover(d.data, n_bootstrap=4, seed=3).edges
     b = discover(d.data, n_bootstrap=4, seed=3).edges
     pd.testing.assert_frame_equal(a, b)
+
+
+def _laplace_var(T=400, seed=2):
+    rng = np.random.default_rng(seed)
+    X = np.zeros((T, 3))
+    for t in range(1, T):
+        X[t] = 0.5 * X[t - 1] + rng.laplace(size=3)
+        X[t, 1] += 0.5 * X[t - 1, 0]
+    return pd.DataFrame(X, columns=["a", "b", "c"])
+
+
+def test_reproducible_timeseries():
+    df = _laplace_var()
+    np.random.seed(1)
+    a = discover(df, mode="timeseries", n_bootstrap=5, seed=4)
+    np.random.seed(99)
+    state = np.random.get_state()
+    b = discover(df, mode="timeseries", n_bootstrap=5, seed=4)
+    after = np.random.get_state()
+    assert "varlingam" in a.config["algorithms_run"]
+    pd.testing.assert_frame_equal(a.edges, b.edges)
+    assert state[0] == after[0] and np.array_equal(state[1], after[1]) and state[2:] == after[2:]
+
+
+@pytest.mark.parametrize("kw,msg", [
+    ({"n_bootstrap": -2}, "n_bootstrap"),
+    ({"min_stability": 1.5}, "min_stability"),
+    ({"report_min_freq": -0.1}, "report_min_freq"),
+    ({"alpha": 0.0}, "alpha"),
+    ({"subsample_frac": 1.5}, "subsample_frac"),
+])
+def test_invalid_params_raise(kw, msg):
+    d = generate_static_dgp(n=200, p=4, seed=0)
+    with pytest.raises(ValueError, match=msg):
+        discover(d.data, algorithms=["pc"], **kw)
+
+
+def test_duplicate_names_raise():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.standard_normal((100, 3)), columns=[1, "1", 2])
+    with pytest.raises(ValueError, match="duplicados"):
+        discover(df, algorithms=["pc"], n_bootstrap=0)
+
+
+def test_inf_values_warned():
+    d = generate_static_dgp(n=300, p=4, seed=0).data
+    d.iloc[3, 0] = np.inf
+    r = discover(d, algorithms=["pc"], n_bootstrap=0)
+    assert any("infinitos" in w and d.columns[0] in w for w in r.warnings)
+    assert d.columns[0] in r.variables
+    assert not any("constantes" in w for w in r.warnings)
+
+
+def test_constant_after_diff():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"a": np.arange(500.0), "b": np.cumsum(rng.standard_normal(500)),
+                       "c": rng.standard_normal(500)})
+    r = discover(df, mode="timeseries", transform="diff", algorithms=["pcmciplus"], n_bootstrap=0)
+    assert "a" not in r.variables
+    assert any("constantes" in w and "a" in w and "diff" in w for w in r.warnings)
 
 
 def test_default_algorithms():

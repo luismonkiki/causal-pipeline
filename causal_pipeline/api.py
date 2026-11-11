@@ -122,6 +122,41 @@ def _json_default(o: Any):
 
 # ── Preparación de datos ────────────────────────────────
 
+STANDARDIZE_DECIMALS = 12
+
+
+def _validate_params(n_bootstrap: int, alpha: float, min_stability: float,
+                     report_min_freq: float, subsample_frac: float) -> None:
+    """ValueError explícito para parámetros fuera de rango."""
+    if int(n_bootstrap) != n_bootstrap or n_bootstrap < 0:
+        raise ValueError(f"n_bootstrap debe ser un entero ≥ 0 (recibido {n_bootstrap})")
+    if not 0 < alpha < 1:
+        raise ValueError(f"alpha debe estar en (0, 1) (recibido {alpha})")
+    for name, v in (("min_stability", min_stability), ("report_min_freq", report_min_freq)):
+        if not 0 <= v <= 1:
+            raise ValueError(f"{name} debe estar en [0, 1] (recibido {v})")
+    if not 0 < subsample_frac <= 1:
+        raise ValueError(f"subsample_frac debe estar en (0, 1] (recibido {subsample_frac})")
+
+
+def _drop_constant(df: pd.DataFrame, prior: PriorKnowledge, warns: list[str],
+                   diagnostics: dict[str, Any], key: str, when: str
+                   ) -> tuple[pd.DataFrame, PriorKnowledge]:
+    """Elimina columnas constantes con aviso, ajusta el prior y exige p ≥ 2."""
+    const = diag.constant_columns(df)
+    diagnostics[key] = const
+    if const:
+        warns.append(f"Columnas constantes eliminadas{when}: {const}")
+        df = df.drop(columns=const)
+        prior = PriorKnowledge(
+            forbidden=[e for e in prior.forbidden if not set(e) & set(const)],
+            required=[e for e in prior.required if not set(e) & set(const)],
+            tiers=[[v for v in t if v not in const] for t in prior.tiers],
+            tiers_apply_to_lagged=prior.tiers_apply_to_lagged)
+    if df.shape[1] < 2:
+        raise ValueError(f"Se necesitan al menos 2 variables no constantes{when}")
+    return df, prior
+
 def _is_discrete(df: pd.DataFrame, max_levels: int = 10) -> bool:
     for c in df.columns:
         s = df[c]
@@ -200,8 +235,13 @@ def discover(
     if not isinstance(data, pd.DataFrame):
         data = pd.DataFrame(data)
     mode = _detect_mode(data, mode)
+    _validate_params(n_bootstrap, alpha, min_stability, report_min_freq, subsample_frac)
     df = data.copy()
-    df.columns = [str(c) for c in df.columns]
+    str_cols = [str(c) for c in df.columns]
+    dup = sorted({c for c in str_cols if str_cols.count(c) > 1})
+    if dup:
+        raise ValueError(f"Nombres de columna duplicados tras convertir a texto: {dup}")
+    df.columns = str_cols
     prior.validate(df.columns)
 
     # 1. Validación
@@ -212,22 +252,16 @@ def discover(
         bad = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
         if bad:
             raise ValueError(f"Columnas no numéricas: {bad}")
+    if not discrete:
+        inf_cols = [c for c in df.columns if np.isinf(df[c].to_numpy(dtype=float)).any()]
+        if inf_cols:
+            warns.append(f"Valores infinitos en {inf_cols}: se tratan como NaN")
+            df[inf_cols] = df[inf_cols].replace([np.inf, -np.inf], np.nan)
     n0 = len(df)
     df = df.dropna()
     if len(df) < n0:
         warns.append(f"Se eliminaron {n0 - len(df)} filas con NaN (dropna)")
-    const = diag.constant_columns(df)
-    diagnostics["constant"] = const
-    if const:
-        warns.append(f"Columnas constantes eliminadas: {const}")
-        df = df.drop(columns=const)
-        prior = PriorKnowledge(
-            forbidden=[e for e in prior.forbidden if not set(e) & set(const)],
-            required=[e for e in prior.required if not set(e) & set(const)],
-            tiers=[[v for v in t if v not in const] for t in prior.tiers],
-            tiers_apply_to_lagged=prior.tiers_apply_to_lagged)
-    if df.shape[1] < 2:
-        raise ValueError("Se necesitan al menos 2 variables no constantes")
+    df, prior = _drop_constant(df, prior, warns, diagnostics, "constant", "")
     names = list(df.columns)
     p = len(names)
 
@@ -262,6 +296,11 @@ def discover(
             raise ValueError(f"transform desconocido: {transform}")
         if transform == "none":
             unit_root_left = list(st["unit_root"])
+        else:  # una serie puede quedar constante tras diferenciar (p. ej. tendencia lineal)
+            df, prior = _drop_constant(df, prior, warns, diagnostics, "constant_after_transform",
+                                       f" tras transform='{transform}'")
+            names = list(df.columns)
+            p = len(names)
         T = len(df)
         tau0 = eff_tau = budget.tau_max_default if tau_max is None else int(tau_max)
         if eff_tau < 1:
@@ -279,8 +318,11 @@ def discover(
     Xdf = df.astype(float)
     if standardize and not discrete:
         mu, sd = Xdf.mean(), Xdf.std(ddof=0)
-        Xdf = (Xdf - mu) / sd
-        std_info = {"applied": True, "mean": mu.to_dict(), "std": sd.to_dict()}
+        # Se redondea a 12 decimales: elimina el ruido de coma flotante (~1e-15) que hace
+        # que BOSS/GES rompan empates de forma distinta tras reescalar (R11).
+        Xdf = ((Xdf - mu) / sd).round(STANDARDIZE_DECIMALS)
+        std_info = {"applied": True, "mean": mu.to_dict(), "std": sd.to_dict(),
+                    "round_decimals": STANDARDIZE_DECIMALS}
     X = Xdf.to_numpy(dtype=float) if not discrete else df.to_numpy(dtype=int)
     n = X.shape[0]
 
