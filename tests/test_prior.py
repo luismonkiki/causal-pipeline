@@ -71,7 +71,7 @@ def test_required(chain):
     assert row.iloc[0].in_consensus
 
 
-def test_tiers(chain):
+def test_tiers_chain_undirected(chain):
     r = discover(chain, prior=PriorKnowledge(tiers=[["Z"], ["X", "Y"]]), n_bootstrap=5)
     c = _cons(r)
     bad = c[(c.lag == 0) & (c.target == "Z") & c.source.isin(["X", "Y"])]

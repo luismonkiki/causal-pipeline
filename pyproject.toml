@@ -59,3 +59,10 @@ markers = [
 ]
 addopts = "-m 'not slow and not bench'"
 filterwarnings = ["ignore::DeprecationWarning", "ignore::FutureWarning"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+# F811: redefinición de un nombre sin uso (p. ej. dos tests con el mismo nombre; REV2-2)
+select = ["F811"]
