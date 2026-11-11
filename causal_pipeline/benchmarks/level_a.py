@@ -81,14 +81,15 @@ def _chain(n, seed):
     return pd.DataFrame({"X": x, "Y": y, "Z": z})
 
 
-def _er_linear(p, n, seed, w_low=0.5, w_high=2.0):
-    """ER con 1 arista/nodo esperada, pesos ±U(w_low, w_high), ruido gaussiano. Verdad canónica."""
+def _er_linear(p, n, seed, w_low=0.5, w_high=2.0, noise="gaussian"):
+    """ER con 1 arista/nodo esperada, pesos ±U(w_low, w_high). Verdad canónica."""
     from ..simulation.dgp import _random_dag_adjacency, _topological_order
     rng = np.random.default_rng(seed)
     A = _random_dag_adjacency(p, 2.0, rng)  # fila = hijo
     W = A * rng.uniform(w_low, w_high, A.shape) * rng.choice([-1, 1], A.shape)
     X = np.zeros((n, p))
-    E = rng.standard_normal((n, p))
+    E = rng.standard_normal((n, p)) if noise == "gaussian" else \
+        rng.laplace(scale=1 / np.sqrt(2), size=(n, p))
     for node in _topological_order(A):
         X[:, node] = X @ W[node] + E[:, node]
     names = [f"X{i}" for i in range(p)]
@@ -216,6 +217,27 @@ def case_A6(n_seeds=5):
         except AssertionError:
             pass
     return [_cr("A6", "seeds_edges_identical", same, n_seeds, "==", n_seeds)]
+
+
+def case_A6b(n_seeds=5):
+    """A6 con ruido Laplace: corren también DirectLiNGAM y BOSS (REV1-1/REV1-10)."""
+    same, lingam_ran = 0, 0
+    for s in range(n_seeds):
+        df, _ = _er_linear(10, 1000, s, noise="laplace")
+        rng = np.random.default_rng(1000 + s)
+        scaled = df * (10 ** rng.uniform(-2, 2, df.shape[1]))
+        r = discover(df, n_bootstrap=N_BOOT, seed=s)
+        r2 = discover(scaled, n_bootstrap=N_BOOT, seed=s)
+        lingam_ran += "directlingam" in r.config["algorithms_run"]
+        a = r.edges.drop(columns=["strength", "p_value"]).reset_index(drop=True)
+        b = r2.edges.drop(columns=["strength", "p_value"]).reset_index(drop=True)
+        try:
+            pd.testing.assert_frame_equal(a, b)
+            same += 1
+        except AssertionError:
+            pass
+    return [_cr("A6b", "seeds_edges_identical_laplace", same, n_seeds, "==", n_seeds,
+                notes=f"DirectLiNGAM corrió en {lingam_ran}/{n_seeds} semillas")]
 
 
 def case_A7(n_seeds=5):
@@ -348,4 +370,6 @@ def case_A14(n_seeds=5):
 CASES: dict[str, Callable[..., list[CaseResult]]] = {
     f"A{k}": globals()[f"case_A{k}"] for k in range(1, 15)
 }
+CASES = {**{k: v for k, v in CASES.items() if k in ("A1", "A2", "A3", "A4", "A5", "A6")},
+         "A6b": case_A6b, **{k: v for k, v in CASES.items() if k not in ("A1", "A2", "A3", "A4", "A5", "A6")}}
 DEFAULT_SEEDS = {"A4": 10, "A13": 1}
