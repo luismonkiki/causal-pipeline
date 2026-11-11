@@ -20,18 +20,20 @@ def _W(truth: CausalGraph | np.ndarray) -> np.ndarray:
     return np.asarray(truth, dtype=float)
 
 
-def var_sortability(X: np.ndarray, truth: CausalGraph | np.ndarray) -> float:
-    """Var-sortability (Reisach et al. 2021) de los datos respecto a la verdad."""
+def var_sortability(X: np.ndarray, truth: CausalGraph | np.ndarray,
+                    measure: str = "path_lengths") -> float:
+    """Var-sortability (Reisach et al. 2021; ``measure="path_lengths"`` es su definición)."""
     from CausalDisco.analytics import var_sortability as vs
 
-    return float(vs(np.asarray(X, dtype=float), _W(truth)))
+    return float(vs(np.asarray(X, dtype=float), _W(truth), measure=measure))
 
 
-def r2_sortability(X: np.ndarray, truth: CausalGraph | np.ndarray) -> float:
+def r2_sortability(X: np.ndarray, truth: CausalGraph | np.ndarray,
+                   measure: str = "path_lengths") -> float:
     """R²-sortability (Reisach et al. 2023)."""
     from CausalDisco.analytics import r2_sortability as rs
 
-    return float(rs(np.asarray(X, dtype=float), _W(truth)))
+    return float(rs(np.asarray(X, dtype=float), _W(truth), measure=measure))
 
 
 def baseline_var_sort(X: np.ndarray) -> np.ndarray:
