@@ -81,13 +81,15 @@ def stationarity(df: pd.DataFrame, alpha: float = 0.05) -> dict[str, Any]:
     from statsmodels.tsa.stattools import adfuller
 
     pvals: dict[str, float] = {}
+    errors: dict[str, str] = {}
     for c in df.columns:
         x = df[c].to_numpy(dtype=float)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 pvals[str(c)] = float(adfuller(x, autolag="AIC")[1])
-        except Exception:  # serie demasiado corta o constante
+        except Exception as exc:  # serie demasiado corta o constante: se anota
             pvals[str(c)] = float("nan")
+            errors[str(c)] = f"{type(exc).__name__}: {exc}"
     unit = [c for c, v in pvals.items() if np.isfinite(v) and v > alpha]
-    return {"adf_pvalues": pvals, "unit_root": unit}
+    return {"adf_pvalues": pvals, "unit_root": unit, "errors": errors}

@@ -247,6 +247,8 @@ def discover(
     if mode == "timeseries":
         st = diag.stationarity(df)
         diagnostics["stationarity"] = st
+        for c, err in st["errors"].items():
+            warns.append(f"ADF no computable para {c}: {err}")
         for c in st["unit_root"]:
             warns.append(f"Posible raíz unitaria en {c} (ADF p={st['adf_pvalues'][c]:.3f}); "
                          "considere transform='diff'")
