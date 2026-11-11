@@ -39,6 +39,10 @@ HEAVY_TABULAR = ("ges", "directlingam", "fci", "grasp")
 class DiscoveryError(RuntimeError):
     """Todos los algoritmos fallaron, o ``strict=True`` y uno falló."""
 
+    def __init__(self, msg: str, failures: dict[str, str] | None = None):
+        super().__init__(msg)
+        self.failures = dict(failures or {})
+
 
 @dataclass
 class Budget:
@@ -299,16 +303,16 @@ def discover(
         if a in LINGAM_ALGS and discrete:
             failures[a] = "omitido: datos discretos"
             continue
-        if a in LINGAM_ALGS and g_info.get("is_gaussian"):
-            failures[a] = (f"omitido: residuos gaussianos (JB p>0.05 en "
-                           f"{100 * g_info['frac_gaussian']:.0f}% de las variables)")
-            continue
         if mode == "tabular" and p > budget.max_vars_full and a in HEAVY_TABULAR:
             failures[a] = f"omitido: presupuesto (p={p} > max_vars_full={budget.max_vars_full})"
             continue
         if a == "varlingam" and p * (eff_tau + 1) > budget.varlingam_param_ratio * n:
             failures[a] = (f"omitido: presupuesto (p·lags > ratio·T): p·(lags+1)={p * (eff_tau + 1)} > "
                            f"{budget.varlingam_param_ratio}·T={budget.varlingam_param_ratio * n:.0f}")
+            continue
+        if a in LINGAM_ALGS and g_info.get("is_gaussian"):
+            failures[a] = (f"omitido: residuos gaussianos (JB p>0.05 en "
+                           f"{100 * g_info['frac_gaussian']:.0f}% de las variables)")
             continue
         to_run.append(a)
     if p > budget.max_vars_full:
@@ -364,11 +368,11 @@ def discover(
             per_alg.pop(a, None)
             logger.warning("Algoritmo %s falló: %s", a, msg)
             if strict:
-                raise DiscoveryError(f"{a} falló: {msg}") from exc
+                raise DiscoveryError(f"{a} falló: {msg}", failures) from exc
         timings[a] = time.perf_counter() - t0
 
     if not runs:
-        raise DiscoveryError(f"Todos los algoritmos fallaron u omitidos: {failures}")
+        raise DiscoveryError(f"Todos los algoritmos fallaron u omitidos: {failures}", failures)
 
     # 8. Agregación, prior, fuerza
     counts = {a: count_runs(g, names, max_lag) for a, g in runs.items()}
