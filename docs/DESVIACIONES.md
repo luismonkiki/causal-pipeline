@@ -9,7 +9,9 @@ reporte del banco con su diagnóstico.
 | Req. | Decisión | Motivo / evidencia |
 |---|---|---|
 | R2 | Opción **(a)**: `dowhy>=0.14,<0.15` con `networkx 3.6.1` y `pydot 4.0.1` | `tests/test_dowhy_integration.py` pasa (backdoor `{'C'}`, efecto 1.62 ± 0.1). |
-| R13 | PC con `uc_rule=1` | Regla conservadora de causal-learn: un triple no protegido solo se orienta como colisor si ningún separador contiene al nodo central. Registrado en `config["pc_uc_rule"]`. |
+| R13 | PC con `uc_rule=1` = **maxP** (Ramsey 2016) | Corregido en REV1-9: en causal-learn `uc_rule=1` es maxP (orienta X–Z–Y como colisor si el separador de p-valor máximo no contiene Z); `pc()` no ofrece la regla «conservadora». Se mantiene maxP, como pedía la SPEC. Registrado en `config["pc_uc_rule"]`. |
+| R11 | Tras el z-score los datos se redondean a 12 decimales (`config["standardize"]["round_decimals"]`) | REV1-1: sin redondeo, la diferencia de coma flotante (máx. 1.8e−15) entre z(datos) y z(datos reescalados) hacía que BOSS rompiera empates de otra forma con ruido Laplace. Con el redondeo, `test_scale_invariance_standardized[laplace]` y el caso A6b (ER Laplace, DirectLiNGAM y BOSS activos) dan tablas idénticas. |
+| R12 | Las llamadas a lingam se ejecutan con el `np.random` global sembrado y restaurado | REV1-2: `VARLiNGAM.bootstrap` remuestrea con `sklearn.utils.resample` sin `random_state`. |
 | R15 | DirectLiNGAM: prohibir `a-->b` se traduce en `pk[b, a] = 0` | En lingam `0` significa «no hay camino dirigido a ⇝ b», más fuerte que «no hay arista». Documentado en `PriorKnowledge.to_lingam_matrix`. |
 | R15 | Aristas no dirigidas entre niveles distintos se orientan según el prior | Si solo un sentido viola el prior, la arista no dirigida se orienta en el sentido permitido y lleva `flags=oriented_by_prior`. |
 | R16 | Gaussianidad en series: residuos de cada variable sobre las demás **y** sus rezagos 1..τ | Con solo regresión contemporánea los residuos conservan la autocorrelación. |
@@ -74,6 +76,29 @@ sin U ni K) para que el efecto total (1.2 + 0.7·0.6 = 1.62) sea conocido de ant
 
 Los CSV de `cdt` no traen los pesos de `pairmeta`; la exactitud de Tübingen es no ponderada
 sobre los 99 pares. La dirección se toma de `causal_order_` de DirectLiNGAM (siempre decide).
+
+### R32-B1 — criterio SHD recalibrado (decisión del REVISOR, revisión 01 §4)
+
+El criterio «SHD de esqueleto ≤ 20» se aplica ahora como **P0 sobre las 853 filas
+observacionales** (protocolo comparable con el SHD 11–26 publicado; se asume, como en
+lit/03 §1.2, que son las primeras 853 filas). Sobre los datos agrupados de 7466 filas, el
+F1 ≥ 0.45 y la comparación con el aleatorio siguen siendo P0, y el SHD ≤ 20 queda como fila
+**informativa** (`p0=False`, sigue visible en `report.md`). **No se cambió ningún valor por
+defecto** (`min_stability` sigue en 0.5). Evidencia del REVISOR (`review/r_sachs.log`, verdad
+bnlearn de 17 aristas, antes del redondeo de REV1-1):
+
+| Estimador | Aristas | TP | SHD esqueleto | F1 |
+|---|---|---|---|---|
+| PC solo (datos completos) | 21 | 10 | 18 | 0.53 |
+| BOSS solo | 30 | 12 | 23 | 0.51 |
+| GES solo | 39 | 15 | 26 | 0.54 |
+| DirectLiNGAM solo | 42 | 15 | 29 | 0.51 |
+| Consenso, `min_stability` 0.5 (por defecto) | 32 | 13 | 23 | 0.53 |
+| Consenso, 0.7 | 19 | 8 | 20 | 0.44 |
+| Consenso, 0.8 | 18 | 8 | 19 | 0.46 |
+| Consenso por defecto, 853 filas observacionales | 6 | 6 | 11 | 0.52 |
+
+Tras REV1-1 el consenso agrupado da SHD 21 y F1 0.57; con 853 filas, SHD 11.
 
 ## 3. Claves eliminadas de `configs/default.yaml` por no implementadas (R26b)
 

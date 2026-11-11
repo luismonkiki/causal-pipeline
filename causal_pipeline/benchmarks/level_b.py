@@ -31,6 +31,9 @@ def _expected_random_f1(k_est: int, m_true: int, n_pairs: int) -> float:
     return 2 * (k_est * m_true / n_pairs) / (k_est + m_true)
 
 
+N_SACHS_OBS = 853
+
+
 def case_B1(n_seeds=1):
     X, truth17, truth18 = datasets.load_sachs()
     r = discover(X, n_bootstrap=20, seed=0)
@@ -52,8 +55,20 @@ def case_B1(n_seeds=1):
             f"aristas por algoritmo (datos completos)={per_alg}; diagnóstico (no cambia el estado): "
             f"{'; '.join(diag)}; n=7466 agrupa condiciones intervencionales (mezcla no iid), con n "
             f"grande todos los métodos dan grafos densos; orientación no exigida; fallos={r.failures}")
+    # Protocolo comparable con el SHD publicado (11–26): 853 filas observacionales (REV1-5).
+    # Se asume, como en lit/03 §1.2, que las primeras 853 filas son la condición CD3/CD28.
+    r853 = discover(X.iloc[:N_SACHS_OBS], n_bootstrap=20, seed=0)
+    m853 = evaluate(r853, truth17)
+    tp853 = m853["skeleton_recall"] * m853["n_true_edges"]
+    shd853 = (m853["n_est_edges"] - tp853) + (m853["n_true_edges"] - tp853)
+    note853 = (f"853 filas observacionales, discover por defecto (n_bootstrap=20): "
+               f"{m853['n_est_edges']} aristas, F1={m853['skeleton_f1']:.2f}; fallos={r853.failures}")
+    recal = ("criterio recalibrado (REV1-5): en los datos agrupados el SHD ≤ 20 es informativo; "
+             "el SHD P0 se mide sobre las 853 filas observacionales; no se cambió ningún valor por defecto")
     return [_cr("B1", "skeleton_f1_vs_bnlearn17", m["skeleton_f1"], 0.45, ">=", notes=note),
-            _cr("B1", "skeleton_shd", shd_skel, 20, "<=", notes=note),
+            _cr("B1", "obs853_skeleton_shd", shd853, 20, "<=", notes=note853),
+            _cr("B1", "pooled7466_skeleton_shd", shd_skel, 20, "<=", p0=False,
+                notes=recal + "; " + note),
             _cr("B1", "skeleton_f1_minus_random", m["skeleton_f1"] - rnd, 0.0, ">",
                 rojo=not (m["skeleton_f1"] > rnd), baseline_best="aleatorio igual densidad",
                 baseline_value=rnd, notes=note)]
