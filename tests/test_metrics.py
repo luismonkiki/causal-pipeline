@@ -72,3 +72,12 @@ def test_evaluate_discovery_result(t01_data):
     r = discover(t01_data, algorithms=["pc"], n_bootstrap=3)
     m = evaluate(r, t01_dag().__class__.from_amat(t01_dag().to_amat(), list(t01_data.columns)))
     assert 0 <= m["auprc_adjacency"] <= 1 and m["skeleton_f1"] > 0.8
+
+
+def test_legacy_metrics_redirect():
+    from causal_pipeline.simulation import metrics as legacy
+    A = np.zeros((3, 3)); A[1, 0] = A[2, 1] = 1  # fila = hijo: 0→1→2
+    assert legacy.structural_hamming_distance(A, A) == 0
+    assert legacy.skeleton_f1(A, A.T)["f1"] == 1 and legacy.orientation_f1(A, A.T)["f1"] == 0
+    with pytest.raises(ValueError):
+        legacy.skeleton_f1(A, np.zeros((4, 4)))

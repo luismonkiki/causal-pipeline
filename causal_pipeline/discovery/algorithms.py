@@ -65,6 +65,19 @@ def _quiet():
         sys.stdout = old
 
 
+@contextlib.contextmanager
+def _seeded_python_random(seed: int):
+    """BOSS/GRaSP usan el módulo global ``random``: se fija la semilla y se restaura el estado."""
+    import random
+
+    state = random.getstate()
+    random.seed(seed)
+    try:
+        yield
+    finally:
+        random.setstate(state)
+
+
 def _bk(ctx: AlgoContext, names):
     return None if ctx.prior.is_empty() else ctx.prior.to_background_knowledge(names)
 
@@ -107,7 +120,7 @@ def run_boss(X: np.ndarray, names: list[str], ctx: AlgoContext) -> CausalGraph:
     from causallearn.search.PermutationBased.BOSS import boss
 
     score = "local_score_BDeu" if ctx.discrete else "local_score_BIC_from_cov"
-    with _quiet():
+    with _quiet(), _seeded_python_random(ctx.seed):
         G = boss(X, score_func=score, verbose=False, node_names=list(names))
     return adapters.from_causallearn(G, names)
 
@@ -116,7 +129,7 @@ def run_grasp(X: np.ndarray, names: list[str], ctx: AlgoContext) -> CausalGraph:
     from causallearn.search.PermutationBased.GRaSP import grasp
 
     score = "local_score_BDeu" if ctx.discrete else "local_score_BIC_from_cov"
-    with _quiet():
+    with _quiet(), _seeded_python_random(ctx.seed):
         G = grasp(X, score_func=score, verbose=False, node_names=list(names))
     return adapters.from_causallearn(G, names)
 
