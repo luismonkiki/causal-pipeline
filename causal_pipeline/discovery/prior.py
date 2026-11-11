@@ -56,9 +56,38 @@ class PriorKnowledge:
         clash = set(self.forbidden) & set(self.required)
         if clash:
             raise ValueError(f"Aristas a la vez prohibidas y requeridas: {sorted(clash)}")
+        cyc = self._required_cycle()
+        if cyc:
+            raise ValueError(f"Las aristas requeridas forman un ciclo: {' --> '.join(cyc)}")
         for a, b in self.required:
             if self.violates(a, b, 0):
                 raise ValueError(f"Arista requerida {a}-->{b} viola los niveles (tiers)")
+
+    def _required_cycle(self) -> list[str]:
+        """Ciclo dirigido entre aristas requeridas (lista de nodos) o lista vacía."""
+        adj: dict[str, list[str]] = {}
+        for a, b in self.required:
+            adj.setdefault(a, []).append(b)
+        color: dict[str, int] = {}
+        for start in list(adj):
+            if color.get(start):
+                continue
+            stack = [(start, iter(adj.get(start, [])))]
+            path = [start]
+            color[start] = 1
+            while stack:
+                node, it = stack[-1]
+                nxt = next(it, None)
+                if nxt is None:
+                    color[node] = 2
+                    stack.pop(); path.pop()
+                elif color.get(nxt) == 1:
+                    return path[path.index(nxt):] + [nxt]
+                elif not color.get(nxt):
+                    color[nxt] = 1
+                    stack.append((nxt, iter(adj.get(nxt, []))))
+                    path.append(nxt)
+        return []
 
     # ── Consultas ───────────────────────────────────────
     def tier_of(self, v: str) -> int | None:

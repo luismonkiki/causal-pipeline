@@ -14,14 +14,54 @@ def chain():
     return pd.DataFrame({"X": x, "Y": y, "Z": z})
 
 
+@pytest.fixture(scope="module")
+def collider():
+    rng = np.random.default_rng(0)
+    n = 2000
+    x, y = rng.standard_normal((2, n))
+    z = 0.8 * x + 0.8 * y + rng.standard_normal(n)
+    return pd.DataFrame({"X": x, "Y": y, "Z": z})
+
+
 def _cons(r):
     return r.edges[r.edges.in_consensus]
 
 
-def test_forbidden(chain):
-    r = discover(chain, prior=PriorKnowledge(forbidden=[("X", "Y")]), n_bootstrap=5)
+def _has(df, s, t):
+    return bool(((df.source == s) & (df.target == t) & (df.edge_type == "-->") & (df.lag == 0)).any())
+
+
+def test_forbidden(collider):
+    base = discover(collider, n_bootstrap=5)
+    assert _has(_cons(base), "X", "Z")  # sin prior la arista sale orientada
+    r = discover(collider, prior=PriorKnowledge(forbidden=[("X", "Z")]), n_bootstrap=5)
+    assert not _has(_cons(r), "X", "Z")
+    row = r.edges[(r.edges.source == "X") & (r.edges.target == "Z")]
+    assert len(row) == 1 and row.iloc[0].prior_status == "forbidden"
+    assert any("X-->Z" in w and "forbidden" in w for w in r.warnings)
+    assert r.per_algorithm["pc"].edge("X", "Z") is None or \
+        r.per_algorithm["pc"].edge("X", "Z").source != "X" or \
+        r.per_algorithm["pc"].edge("X", "Z").edge_type != "-->"
+
+
+def test_tiers(collider):
+    base = discover(collider, n_bootstrap=5)
+    assert _has(_cons(base), "X", "Z") and _has(_cons(base), "Y", "Z")
+    r = discover(collider, prior=PriorKnowledge(tiers=[["Z"], ["X", "Y"]]), n_bootstrap=5)
     c = _cons(r)
-    assert not ((c.source == "X") & (c.target == "Y") & (c.edge_type == "-->")).any()
+    assert c[(c.lag == 0) & (c.target == "Z") & c.source.isin(["X", "Y"]) & (c.edge_type == "-->")].empty
+    viol = r.edges[(r.edges.target == "Z") & r.edges.source.isin(["X", "Y"])]
+    assert len(viol) == 2 and (viol.prior_status == "tier_violation").all()
+    assert sum("tier_violation" in w for w in r.warnings) == 2
+    pc = r.per_algorithm["pc"]
+    for a in ("X", "Y"):
+        e = pc.edge(a, "Z")
+        assert e is None or not (e.edge_type == "-->" and e.source == a)
+
+
+def test_required_cycle_raises(chain):
+    with pytest.raises(ValueError, match="ciclo"):
+        discover(chain, prior=PriorKnowledge(required=[("X", "Y"), ("Y", "Z"), ("Z", "X")]))
 
 
 def test_required(chain):
