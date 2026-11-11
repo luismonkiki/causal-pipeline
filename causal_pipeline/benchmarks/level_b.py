@@ -40,8 +40,18 @@ def case_B1(n_seeds=1):
     shd_skel = (m["n_est_edges"] - tp) + (m["n_true_edges"] - tp)
     p = X.shape[1]
     rnd = _expected_random_f1(m["n_est_edges"], m["n_true_edges"], p * (p - 1) // 2)
-    note = (f"F1 vs cdt(18)={m18['skeleton_f1']:.2f}; aristas={m['n_est_edges']}; "
-            f"fallos={r.failures}; orientación no exigida")
+    per_alg = {a: len(g) for a, g in r.per_algorithm.items()}
+    e = r.edges
+    t_pairs = {frozenset((x.source, x.target)) for x in truth17.edges()}
+    diag = []
+    for thr in (0.7, 0.8):
+        est = {frozenset((a, b)) for a, b, f in zip(e.source, e.target, e.adjacency_freq) if f >= thr}
+        diag.append(f"min_stability={thr}: {len(est)} aristas, SHD esqueleto={len(est ^ t_pairs)}")
+    note = (f"F1 vs cdt(18)={m18['skeleton_f1']:.2f}; aristas consenso={m['n_est_edges']} "
+            f"(precisión {m['skeleton_precision']:.2f}, recall {m['skeleton_recall']:.2f}); "
+            f"aristas por algoritmo (datos completos)={per_alg}; diagnóstico (no cambia el estado): "
+            f"{'; '.join(diag)}; n=7466 agrupa condiciones intervencionales (mezcla no iid), con n "
+            f"grande todos los métodos dan grafos densos; orientación no exigida; fallos={r.failures}")
     return [_cr("B1", "skeleton_f1_vs_bnlearn17", m["skeleton_f1"], 0.45, ">=", notes=note),
             _cr("B1", "skeleton_shd", shd_skel, 20, "<=", notes=note),
             _cr("B1", "skeleton_f1_minus_random", m["skeleton_f1"] - rnd, 0.0, ">",
@@ -75,7 +85,10 @@ def case_B2(n_seeds=1):
     note = f"pares evaluados={n}; exactitud no ponderada (sin pesos de pairmeta); meta P2 ≥0.58"
     return [_cr("B2", "accuracy_directlingam", acc, 0.5, ">=", notes=note,
                 baseline_best="siempre A→B (orden barajado)", baseline_value=base),
-            _cr("B2", "abs(always_AtoB - 0.5)", abs(base - 0.5), 0.1, "<=", notes="verifica el barajado")]
+            _cr("B2", "abs(always_AtoB - 0.5)", abs(base - 0.5), 0.1, "<=", notes="verifica el barajado"),
+            _cr("B2", "accuracy_minus_always_AtoB", acc - base, 0.0, ">", p0=False,
+                rojo=not (acc > base), baseline_best="siempre A→B (orden barajado)", baseline_value=base,
+                notes="fila informativa: ROJO si la regla trivial iguala o supera a DirectLiNGAM")]
 
 
 def _pc_alone_f1(df: pd.DataFrame, truth, discrete: bool) -> float:
@@ -92,7 +105,17 @@ def _bn_case(case, name, n, discrete, p0):
     r = discover(df, n_bootstrap=10, seed=0)
     m = evaluate(r, truth)
     pc_f1 = _pc_alone_f1(df, truth, discrete)
-    note = f"{name} n={n}; F1 PC solo={pc_f1:.3f}; fallos={r.failures}"
+    note = (f"{name} n={n}; F1 PC solo={pc_f1:.3f}; consenso: precisión {m['skeleton_precision']:.2f}, "
+            f"recall {m['skeleton_recall']:.2f}, {m['n_est_edges']} aristas vs {m['n_true_edges']} verdaderas; "
+            f"n_bootstrap efectivo={r.config['n_bootstrap_effective']}; fallos={r.failures}")
+    if m["skeleton_f1"] < pc_f1 - 0.05:
+        full = {a: (len(g), round(evaluate(g, truth)["skeleton_recall"], 2)) for a, g in r.per_algorithm.items()}
+        stable = {a: int((r.edges[f"freq_{a}"] >= 0.5).sum()) for a in r.per_algorithm}
+        note += (f"; DIAGNÓSTICO: (aristas, recall) por algoritmo con datos completos={full}; aristas con "
+                 f"f_a≥0.5 en submuestras={stable}. El consenso promedia f_a entre algoritmos: si uno "
+                 "recupera pocas aristas (p. ej. BOSS-BIC) la media cae bajo min_stability, y el "
+                 "submuestreo al 50 % reduce además la potencia de PC con efectos débiles (pérdida de "
+                 "recall; la precisión se mantiene)")
     rows = [_cr(case, f"{name}_n{n}_skeleton_f1_minus_pc", m["skeleton_f1"] - (pc_f1 - 0.05), 0.0, ">=",
                 p0=p0, notes=note + f"; F1 consenso={m['skeleton_f1']:.3f}")]
     if not discrete:
