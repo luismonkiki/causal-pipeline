@@ -53,13 +53,13 @@ def test_fdr_true_prunes_pcmci_edges():
     r1 = discover(df, fdr=True, **kw)
     cross = lambda r: [e for e in r.per_algorithm["pcmciplus"].edges() if e.source != e.target]  # noqa: E731
     assert len(cross(r1)) < len(cross(r0))           # todas las cruzadas son falsas
-    pm = r1.per_algorithm["pcmciplus"].meta["p_matrix"]
+    pm = r1.per_algorithm["pcmciplus"].meta["q_matrix"]
     idx = {v: i for i, v in enumerate(r1.variables)}
     for e in r1.per_algorithm["pcmciplus"].edges():  # todo lo que queda tiene q ≤ alpha
         assert pm[idx[e.source], idx[e.target], e.lag] <= 0.01
     # contemporáneas: tigramite no las corrige; aquí sí (criterio de 08_repro, p=60)
     assert not [e for e in cross(r1) if e.lag == 0]
-    raw = r0.per_algorithm["pcmciplus"].meta["p_matrix"]
+    raw = r1.per_algorithm["pcmciplus"].meta["p_matrix"]
     off = ~np.eye(raw.shape[0], dtype=bool)
     assert (pm[:, :, 0][off] >= raw[:, :, 0][off] - 1e-12).all()
     assert (pm[:, :, 0][off] > raw[:, :, 0][off] + 1e-9).any()  # q > p también en lag 0
@@ -146,10 +146,13 @@ def test_latent_confounder_flagged():
                        "Y": 0.8 * w2 + 0.8 * L + rng.standard_normal(n)})
     r = discover(df, n_bootstrap=5, seed=0)
     row = r.edges[r.edges.source.isin(["X", "Y"]) & r.edges.target.isin(["X", "Y"])].iloc[0]
-    assert row.in_consensus and row.pag_mark == "<->" and bool(row.posible_confusor)
-    assert any("posible confusor oculto" in w for w in r.warnings)
+    assert row.in_consensus and row.pag_mark == "<->" and row.confusor_check == "indicado"
+    assert any("NO descarta confusores" in w for w in r.warnings)
+    # REV4-1: sin evaluación nunca se sugiere «sin confusor»
+    assert (r.edges.loc[r.edges.pag_mark.isin(["", "n/a"]), "confusor_check"] == "no_evaluado").all()
     off = discover(df, n_bootstrap=5, seed=0, latent_check=False)
-    assert (off.edges.pag_mark == "n/a").all() and not off.edges.posible_confusor.any()
+    assert (off.edges.pag_mark == "n/a").all() and (off.edges.confusor_check == "no_evaluado").all()
+    assert any("no se ejecutó" in w for w in off.warnings)
 
 
 # ── VAL-5: quiebre de régimen y estacionalidad ───────────
@@ -220,3 +223,62 @@ def test_empty_edge_table_keeps_columns():
     assert len(r.edges) == 0 and r.edges["in_consensus"].dtype == bool
     c = r.edges[r.edges.in_consensus]
     assert "source" in c.columns
+
+
+# ── REV4 ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("mark,state", [("-->", "descartado"), ("<--", "descartado"),
+                                        ("<->", "indicado"), ("o->", "no_descartado"),
+                                        ("<-o", "no_descartado"), ("o-o", "no_descartado"),
+                                        ("x-x", "no_descartado"), ("", "no_evaluado"),
+                                        ("n/a", "no_evaluado")])
+def test_confusor_check_mapping(mark, state):
+    from causal_pipeline.discovery.checks import confusor_check
+    assert confusor_check(mark) == state
+
+
+def test_p_and_q_values_labelled():
+    df = _ar_indep(p=6)
+    kw = dict(mode="timeseries", algorithms=["pcmciplus"], n_bootstrap=0, seed=0, tau_max=2,
+              latent_check=False, split_halves=False)
+    r0 = discover(df, **kw)
+    r1 = discover(df, fdr=True, **kw)
+    assert r0.config["p_value_kind"] == "p" and r0.config["q_value_kind"] is None
+    assert r0.edges.q_value.isna().all()
+    assert r1.config["q_value_kind"] == "q_bh"
+    rows = r1.edges[r1.edges.freq_pcmciplus > 0]
+    assert rows.q_value.notna().all() and (rows.q_value >= rows.p_value - 1e-12).all()
+    pd.testing.assert_series_equal(r0.edges.set_index(["source", "target", "lag"]).p_value.sort_index()
+                                   .loc[rows.set_index(["source", "target", "lag"]).index],
+                                   rows.set_index(["source", "target", "lag"]).p_value, check_names=False)
+
+
+@pytest.mark.parametrize("freq,period", [("min", None), ("h", None), ("D", None), ("W", None),
+                                         ("MS", 12), ("ME", 12), ("QS", 4), ("QE", 4)])
+def test_season_period_by_offset(freq, period):
+    from causal_pipeline.discovery.checks import season_period_from_index
+    assert season_period_from_index(pd.date_range("2000", periods=50, freq=freq)) == period
+
+
+def test_identity_ambiguous_aggregate():
+    from causal_pipeline.discovery.diagnostics import describe_identities
+    rng = np.random.default_rng(0)
+    C, I = rng.standard_normal((2, 300)) + 3
+    msg = describe_identities(pd.DataFrame({"C": C, "I": I, "D": 2 * C - I}), ["C", "I", "D"])[0]
+    assert "posible agregado" in msg and "otras formas" in msg and "parece el agregado" not in msg
+
+
+def test_halves_failure_warned(monkeypatch):
+    from causal_pipeline.discovery import algorithms
+    real = algorithms.run_pcmciplus
+    calls = {"n": 0}
+
+    def flaky(X, names, ctx):
+        calls["n"] += 1
+        if calls["n"] == 3:  # 1 = completa, 2 = mitad 1, 3 = mitad 2
+            raise RuntimeError("falla mitad")
+        return real(X, names, ctx)
+    monkeypatch.setattr(algorithms, "run_pcmciplus", flaky)
+    r = discover(_var_flip(), mode="timeseries", algorithms=["pcmciplus"], n_bootstrap=0, tau_max=2,
+                 latent_check=False, split_halves=True)
+    assert any("pcmciplus@mitad2 falló" in w and "falla mitad" in w for w in r.warnings)

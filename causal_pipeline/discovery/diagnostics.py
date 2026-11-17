@@ -136,7 +136,17 @@ def describe_identities(df: pd.DataFrame, det: list[str], tol: float = 1e-3) -> 
     if aggs:
         for v, c, _ in aggs:
             rhs = " + ".join(f"{b:.3g}·{o}" for o, b in c.items())
-            out.append(f"identidad: {v} ≈ {rhs} ({v} parece el agregado; componentes: {', '.join(c)})")
+            if all(abs(b - 1) < 0.05 for b in c.values()):  # suma simple: agregado claro
+                out.append(f"identidad: {v} ≈ {rhs} ({v} parece el agregado; componentes: "
+                           f"{', '.join(c)})")
+            else:
+                others = []
+                for w, cw, _ in eqs:
+                    if w != v and cw:
+                        others.append(f"{w} ≈ " + " ".join(
+                            f"{'+' if b >= 0 else '−'} {abs(b):.3g}·{o}" for o, b in cw.items()).lstrip("+ "))
+                out.append(f"identidad: {v} ≈ {rhs} ({v} es un posible agregado; la identidad admite "
+                           f"otras formas: {'; '.join(others)})")
     else:
         v, c, _ = max(eqs, key=lambda e: (e[2], len(e[1])))
         if c:

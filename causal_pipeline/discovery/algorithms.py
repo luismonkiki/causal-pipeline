@@ -239,11 +239,13 @@ def run_pcmciplus(X: np.ndarray, names: list[str], ctx: AlgoContext) -> CausalGr
     args = _pcmci_args(names, ctx)
     res = _pcmci(X, names).run_pcmciplus(**args)
     graph, pm = res["graph"], np.asarray(res["p_matrix"])
+    qm = None
     if ctx.fdr:
-        graph, pm = _apply_fdr(graph, pm, ctx, args)
+        graph, qm = _apply_fdr(graph, pm, ctx, args)
     g = adapters.from_tigramite(graph, names)
     g.max_lag = ctx.tau_max
-    g.meta["p_matrix"] = pm  # q-valores BH si ctx.fdr
+    g.meta["p_matrix"] = pm          # p-valores nativos de PCMCI+
+    g.meta["q_matrix"] = qm          # q-valores BH (solo si ctx.fdr)
     g.meta["val_matrix"] = np.asarray(res["val_matrix"])
     return g
 

@@ -21,12 +21,30 @@ from ..graph import CausalGraph
 from .aggregate import count_runs
 
 __all__ = ["latent_marks", "half_sample_agreement", "season_period_from_index",
-           "seasonal_series", "deseasonalize", "multiplicative_columns", "CONFOUNDER_MARKS"]
+           "seasonal_series", "deseasonalize", "multiplicative_columns", "CONFUSOR_STATES",
+           "confusor_check"]
 
-# Marcas (en la orientación de la fila source→target) que admiten un confusor latente.
-# "<->" = confusor según FCI/LPCMCI; "o->" = efecto directo o confusor; "<-o" = efecto en
-# sentido contrario o confusor. "o-o" no se cuenta (no informa) y "-->" excluye el confusor.
-CONFOUNDER_MARKS = ("<->", "o->", "<-o")
+# Clasificación del diagnóstico de confusores (marca en la orientación source→target).
+# Medición del REVISOR (review_04 §2, tabular): una cola de FCI (``-->``/``<--``) apareció en 0/66
+# aristas espurias por latente y en el 18 % de las verdaderas ⇒ es la única señal fuerte, y solo
+# DESCARTA (bajo los supuestos de FCI: fidelidad, sin sesgo de selección, tests correctos). En
+# series (LPCMCI) no es fiable: 4 de 12 espurias quedaron como ``-->``.
+CONFUSOR_STATES = ("descartado", "indicado", "no_descartado", "no_evaluado")
+
+
+def confusor_check(mark: str) -> str:
+    """``descartado`` (cola: -->/<--), ``indicado`` (<->), ``no_descartado`` (círculos u otras
+    marcas), ``no_evaluado`` (par no adyacente en el PAG o diagnóstico no ejecutado)."""
+    m = str(mark)
+    if m in ("", "n/a", "nan"):
+        return "no_evaluado"
+    if m in ("-->", "<--"):
+        return "descartado"
+    if m == "<->":
+        return "indicado"
+    return "no_descartado"
+
+
 _REVERSE = {"-->": "<--", "<--": "-->", "o->": "<-o", "<-o": "o->"}
 
 
@@ -109,18 +127,28 @@ def half_sample_agreement(edges: pd.DataFrame, run_full, algorithms: Sequence[st
 
 
 def season_period_from_index(index) -> int | None:
-    """Periodo estacional a partir de la frecuencia del índice (mensual 12, trimestral 4)."""
-    freq = None
+    """Periodo estacional según el TIPO de offset del índice: mensual → 12, trimestral → 4.
+
+    Frecuencias como minutos («min»), horas, días o semanas → None (no se asume estacionalidad).
+    """
+    off = None
     if isinstance(index, pd.PeriodIndex):
-        freq = index.freqstr
-    elif isinstance(index, pd.DatetimeIndex):
-        freq = index.freqstr or pd.infer_freq(index) if len(index) >= 3 else None
-    if not freq:
+        off = index.freq
+    elif isinstance(index, pd.DatetimeIndex) and len(index) >= 3:
+        off = index.freq
+        if off is None:
+            f = pd.infer_freq(index)
+            off = pd.tseries.frequencies.to_offset(f) if f else None
+    if off is None:
         return None
-    f = freq.upper()
-    if f.startswith("M"):
+    from pandas.tseries import offsets as o
+    monthly = (o.MonthBegin, o.MonthEnd, o.BusinessMonthBegin, o.BusinessMonthEnd,
+               o.SemiMonthBegin, o.SemiMonthEnd)
+    quarterly = (o.QuarterBegin, o.QuarterEnd, o.BQuarterBegin, o.BQuarterEnd)
+    if isinstance(off, monthly) and getattr(off, "n", 1) == 1 and not isinstance(
+            off, (o.SemiMonthBegin, o.SemiMonthEnd)):
         return 12
-    if f.startswith("Q"):
+    if isinstance(off, quarterly) and getattr(off, "n", 1) == 1:
         return 4
     return None
 

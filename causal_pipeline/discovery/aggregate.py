@@ -19,12 +19,12 @@ from .prior import PriorKnowledge
 __all__ = ["RunCounts", "count_runs", "build_edge_table", "consensus_graph",
            "compute_strength", "FIXED_COLUMNS_HEAD", "FIXED_COLUMNS_TAIL", "SCHEMA_VERSION"]
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
 FIXED_COLUMNS_HEAD = ["source", "target", "lag", "edge_type", "adjacency_freq", "dir_freq",
                       "rev_freq", "nondir_freq", "bidir_freq", "directed_stability"]
 FIXED_COLUMNS_TAIL = ["n_algorithms", "algo_support", "families_run", "families_support",
-                      "algorithms", "strength", "strength_method", "p_value", "in_consensus",
-                      "prior_status", "flags", "pag_mark", "posible_confusor", "half_agreement",
+                      "algorithms", "strength", "strength_method", "p_value", "q_value", "in_consensus",
+                      "prior_status", "flags", "pag_mark", "confusor_check", "half_agreement",
                       "llm_prior", "novelty"]
 NONDIR_TYPES = ("---", "o-o", "o->", "x-x")
 
@@ -148,8 +148,8 @@ def build_edge_table(counts: dict[str, RunCounts], names: Sequence[str], max_lag
             "n_algorithms": len(algs), "algo_support": len(support),
             "families_run": len(fams), "families_support": int(fam_support),
             "algorithms": ";".join(support), "strength": np.nan, "strength_method": "",
-            "p_value": np.nan, "in_consensus": False, "prior_status": "", "flags": "",
-            "pag_mark": "n/a", "posible_confusor": False, "half_agreement": np.nan,
+            "p_value": np.nan, "q_value": np.nan, "in_consensus": False, "prior_status": "", "flags": "",
+            "pag_mark": "n/a", "confusor_check": "no_evaluado", "half_agreement": np.nan,
             "llm_prior": np.nan, "novelty": np.nan,
         })
         _apply_prior(row, prior, min_stability, warnings)
@@ -163,10 +163,10 @@ def build_edge_table(counts: dict[str, RunCounts], names: Sequence[str], max_lag
     return df, warnings
 
 
-_BOOL_COLS = ("in_consensus", "posible_confusor")
+_BOOL_COLS = ("in_consensus",)
 _INT_COLS = ("lag", "n_algorithms", "algo_support", "families_run", "families_support")
 _STR_COLS = ("source", "target", "edge_type", "algorithms", "strength_method", "prior_status",
-             "flags", "pag_mark")
+             "flags", "pag_mark", "confusor_check")
 
 
 def _enforce_dtypes(df: pd.DataFrame) -> pd.DataFrame:

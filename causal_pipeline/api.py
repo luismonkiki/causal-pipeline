@@ -243,7 +243,7 @@ def discover(
 
     ``fdr=True`` (series): poda las aristas de PCMCI+ cuyo p-valor ajustado por BH supera
     ``alpha``. ``latent_check``: corre FCI (tabular) o LPCMCI (series) como diagnóstico sin
-    voto y rellena ``pag_mark``/``posible_confusor``. ``split_halves`` (por defecto en series):
+    voto y rellena ``pag_mark``/``confusor_check``. ``split_halves`` (por defecto en series):
     repite las corridas completas en cada mitad y rellena ``half_agreement``.
     ``deseasonalize``: resta medias estacionales (``season_period`` o la frecuencia del índice).
     """
@@ -502,12 +502,16 @@ def discover(
         edges = compute_strength(edges, X, names, max_lag)
     if "pcmciplus" in per_alg and len(edges):
         pm = per_alg["pcmciplus"].meta.get("p_matrix")
+        qm = per_alg["pcmciplus"].meta.get("q_matrix")
         idx = {v: i for i, v in enumerate(names)}
-        pv = []
+        pv, qv = [], []
         for r in edges.itertuples(index=False):
             ok = getattr(r, "freq_pcmciplus", 0) > 0 and pm is not None
-            pv.append(float(pm[idx[r.source], idx[r.target], int(r.lag)]) if ok else np.nan)
+            key = (idx[r.source], idx[r.target], int(r.lag))
+            pv.append(float(pm[key]) if ok else np.nan)
+            qv.append(float(qm[key]) if ok and qm is not None else np.nan)
         edges["p_value"] = pv
+        edges["q_value"] = qv
     flags = []
     for r in edges.itertuples(index=False):
         f = [x for x in str(r.flags).split(";") if x]
@@ -530,14 +534,8 @@ def discover(
                                                 fci_graph=per_alg.get("fci"), discrete=discrete,
                                                 pc_max_k=pc_max_k)
             edges["pag_mark"] = marks
-            edges["posible_confusor"] = [m in checks.CONFOUNDER_MARKS for m in marks]
+            edges["confusor_check"] = [checks.confusor_check(m) for m in marks]
             diagnostics["latent_check"] = {"method": method}
-            sus = edges[edges.in_consensus & edges.posible_confusor & (edges.source != edges.target)]
-            if len(sus):
-                warns.append(
-                    f"{len(sus)} aristas del consenso con posible confusor oculto según {method.upper()} "
-                    f"(marca {'/'.join(checks.CONFOUNDER_MARKS)}; ver columnas pag_mark y "
-                    "posible_confusor): no las interprete como efectos causales sin más")
         except Exception as exc:  # anotado
             warns.append(f"Diagnóstico de confusores ocultos falló: {type(exc).__name__}: {exc}")
         timings["latent_check"] = time.perf_counter() - t0
@@ -546,6 +544,21 @@ def discover(
                                        "reason": f"p={p} > límite {latent_limit} del diagnóstico"}
         warns.append(f"Diagnóstico de confusores ocultos omitido por tamaño (p={p} > {latent_limit}); "
                      "pag_mark='n/a'")
+    cross_cons = edges[edges.in_consensus & (edges.source != edges.target)] if len(edges) else edges
+    if len(cross_cons):
+        k_desc = int((cross_cons.confusor_check == "descartado").sum())
+        m_ind = int((cross_cons.confusor_check == "indicado").sum())
+        meth = (diagnostics.get("latent_check") or {}).get("method")
+        msg = ("El consenso asume que no hay causas comunes no medidas (suficiencia causal); la "
+               "ausencia de bandera NO descarta confusores. ")
+        if meth:
+            msg += (f"{meth.upper()} descarta un confusor en {k_desc} aristas del consenso (cola, "
+                    f"bajo sus supuestos{'; poco fiable en series' if meth == 'lpcmci' else ''}) e "
+                    f"indica '<->' en {m_ind}; el resto queda no_descartado o no_evaluado "
+                    "(columna confusor_check)")
+        else:
+            msg += "El diagnóstico de confusores no se ejecutó (confusor_check='no_evaluado')"
+        warns.append(msg)
     do_halves = (mode == "timeseries") if split_halves is None else bool(split_halves)
     if do_halves and len(edges):
         t0 = time.perf_counter()
@@ -553,6 +566,9 @@ def discover(
             edges, lambda a, Xh: algs_mod.get_runner(a)(Xh, names, ctx), list(runs), X, names, max_lag)
         edges["half_agreement"] = agree
         diagnostics["halves"] = info
+        for k, err in (info.get("errors") or {}).items():
+            warns.append(f"Descubrimiento por mitades: {k} falló ({err}); half_agreement usa los "
+                         "algoritmos restantes")
         cons = edges[edges.in_consensus & (edges.source != edges.target)]
         unstable = int((cons.half_agreement < 0.5).sum())
         missing = info.get("stable_in_both_halves_not_in_consensus", [])
@@ -584,7 +600,8 @@ def discover(
         "lingam_threshold": lingam_threshold, "standardize": std_info, "transform": transform,
         "pc_max_k": pc_max_k, "pc_uc_rule": algs_mod.PC_UC_RULE, "fdr": fdr,
         "preselection": candidates is not None, "seed": seed, "n_jobs": n_jobs,
-        "strict": strict, "latent_check": latent_check, "split_halves": do_halves,
+        "strict": strict, "latent_check": latent_check,
+        "p_value_kind": "p", "q_value_kind": "q_bh" if fdr else None, "split_halves": do_halves,
         "deseasonalize": deseasonalize, "prior": prior.to_dict(), "budget": asdict(budget), "n_obs": n,
     }
     return DiscoveryResult(edges=edges, consensus=consensus, per_algorithm=per_alg,
