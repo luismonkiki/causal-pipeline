@@ -557,11 +557,17 @@ def discover(
         unstable = int((cons.half_agreement < 0.5).sum())
         missing = info.get("stable_in_both_halves_not_in_consensus", [])
         diagnostics["halves"]["n_unstable_consensus"] = unstable
-        if (len(cons) and unstable / len(cons) >= 0.25) or missing:
+        # Umbral calibrado con 02_timeseries del validador (80 corridas): las aristas que
+        # aparecen en AMBAS mitades pero no en la muestra completa son la huella de un cambio
+        # de signo/régimen (break_flip: 3–15); en los casos base son ≤ 2. half_agreement bajo
+        # solo, en cambio, es frecuente con T pequeño (poca potencia en cada mitad).
+        min_missing = max(2, int(np.ceil(0.2 * p)))
+        diagnostics["halves"]["min_missing_for_warning"] = min_missing
+        if len(missing) >= min_missing:
             warns.append(
-                f"Posible cambio de régimen: {unstable} aristas del consenso discrepan entre la primera "
-                f"y la segunda mitad (half_agreement < 0.5) y {len(missing)} aparecen en ambas mitades "
-                "pero no en el consenso; corra el descubrimiento por subperiodos")
+                f"Posible cambio de régimen: {len(missing)} aristas aparecen en ambas mitades de la "
+                f"muestra pero no en el consenso de la muestra completa ({unstable} aristas del "
+                "consenso discrepan entre mitades); corra el descubrimiento por subperiodos")
         timings["split_halves"] = time.perf_counter() - t0
     edges = sort_edges(edges)
     edges.attrs["schema_version"] = SCHEMA_VERSION
