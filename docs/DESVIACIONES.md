@@ -149,10 +149,36 @@ BOSS a empates (sugerencia S1 del REVISOR).
   | Espurias por latente | 110 | 84 | 57 (52 %) | 47 de 84 (56 %) |
   | Verdaderas | 596 | 454 | 285 (48 %) | 270 de 454 (59 %) |
 
+  En series (LPCMCI, caso `hidden` de 02_timeseries, 8 corridas): 4 de 11 aristas espurias por
+  latente señaladas, frente a 32 de 79 verdaderas (41 %).
+
   La señal **no discrimina** entre espurias y verdaderas. FCI con muestras finitas marca `o->`
   en la mayoría de las aristas verdaderas, lo que es correcto: no puede descartar el confusor.
   Por eso se presenta como «no se puede descartar un confusor» y no como detección. En series
-  (LPCMCI, p = 5) la arista espuria del caso `hidden` salió `-->` y no quedó señalada.
+  (LPCMCI) la señal tampoco discrimina (cifras arriba).
+- **FDR (VAL-8).** `fdr_method="fdr_bh"` de tigramite excluye los enlaces contemporáneos de la
+  corrección. Por eso los q-valores se calculan con un BH propio sobre todos los enlaces
+  probados (un representante por par contemporáneo; `bh_qvalues`, contrastado con
+  `statsmodels.multipletests`). Con p = 60 y ruido AR(1) independiente
+  (`08_repro_falsos_series.py`, `fdr=True`) las aristas falsas en consenso pasan de 16 a 1, y la
+  que queda tiene estabilidad 0.50.
+- **Propuesta de valor por defecto, no aplicada.** `fdr=True` en series conserva el 4 de 4 de
+  la cadena tasa→crédito→inversión→producto (E5 y E6, 3 semillas cada uno) y elimina el atajo
+  espurio. A8, A9 y A10 siguen en PASS (A10: de 2 a 1 arista cruzada). No se cambió el valor
+  por defecto: falta medir la pérdida de potencia en series débiles (`strong_ac_moderado`) y
+  en el Nivel B. Queda como propuesta para la SPEC v1.1.
+- **Aviso de cambio de régimen.** Se emite si hay al menos max(2, ⌈0.2·p⌉) aristas que aparecen
+  en ambas mitades pero no en el consenso completo. Calibrado con las 80 corridas de
+  `02_timeseries.py`:
+
+  | Caso | Corridas con aviso |
+  |---|---|
+  | `break_flip` | 8/8 |
+  | `break_level` | 3/8 |
+  | casos base | 0/16 |
+
+  El criterio inicial, que usaba también `half_agreement < 0.5`, avisaba en 2–3 de 8 corridas
+  de los casos base.
 
 ## 3. Claves eliminadas de `configs/default.yaml` por no implementadas (R26b)
 
