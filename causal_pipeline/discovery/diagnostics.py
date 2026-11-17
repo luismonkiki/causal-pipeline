@@ -40,12 +40,26 @@ def lagged_design(X: np.ndarray, tau_max: int) -> tuple[np.ndarray, np.ndarray]:
     return Y, (np.hstack(lags) if lags else np.empty((len(Y), 0)))
 
 
+MIN_RESID_DOF = 10
+
+
+def deterministic_identifiable(n: int, p: int, min_dof: int = MIN_RESID_DOF) -> bool:
+    """El R² de una variable sobre las otras p−1 solo informa si quedan ≥ ``min_dof`` g.l.
+
+    Con n − p ≤ min_dof el R² ≈ 1 es trivial (sub-identificación), no una identidad.
+    """
+    return n - p >= min_dof
+
+
 def deterministic_variables(X: np.ndarray, names: list[str],
                             threshold: float = R2_DETERMINISTIC) -> dict[str, float]:
-    """Variables con R² > ``threshold`` al regresarlas (MCO) sobre las demás."""
+    """Variables con R² > ``threshold`` al regresarlas (MCO) sobre las demás.
+
+    Devuelve {} si no hay grados de libertad suficientes (ver ``deterministic_identifiable``).
+    """
     out: dict[str, float] = {}
-    p = X.shape[1]
-    if p < 2:
+    n, p = X.shape
+    if p < 2 or not deterministic_identifiable(n, p):
         return out
     for j in range(p):
         _, r2 = _ols_residuals(X[:, j], np.delete(X, j, axis=1))
@@ -93,3 +107,39 @@ def stationarity(df: pd.DataFrame, alpha: float = 0.05) -> dict[str, Any]:
             errors[str(c)] = f"{type(exc).__name__}: {exc}"
     unit = [c for c, v in pvals.items() if np.isfinite(v) and v > alpha]
     return {"adf_pvalues": pvals, "unit_root": unit, "errors": errors}
+
+
+def describe_identities(df: pd.DataFrame, det: list[str], tol: float = 1e-3) -> list[str]:
+    """Describe las identidades entre variables deterministas en unidades originales.
+
+    Para cada variable de ``det`` se regresa sobre las demás de ``det`` (MCO) y se conservan
+    los coeficientes relevantes. Se marca como «agregado» la variable cuya combinación tiene
+    todos los coeficientes positivos (p. ej. Y = C + I + G + NX); si ninguna lo cumple se
+    describe la combinación lineal sin señalar agregado.
+    """
+    if len(det) < 2:
+        return []
+    Z = df[det].to_numpy(dtype=float)
+    eqs: list[tuple[str, dict[str, float], float]] = []
+    for k, v in enumerate(det):
+        others = [c for c in det if c != v]
+        A = np.column_stack([np.ones(len(Z)), np.delete(Z, k, axis=1)])
+        beta, *_ = np.linalg.lstsq(A, Z[:, k], rcond=None)
+        r = Z[:, k] - A @ beta
+        r2 = 1 - r.var() / Z[:, k].var() if Z[:, k].var() > 0 else 0.0
+        sd = Z.std(axis=0)
+        coefs = {o: float(b) for o, b in zip(others, beta[1:])
+                 if abs(b) * sd[det.index(o)] > tol * sd[k]}
+        eqs.append((v, coefs, r2))
+    aggs = [(v, c, r2) for v, c, r2 in eqs if c and all(b > 0 for b in c.values()) and r2 > R2_DETERMINISTIC]
+    out = []
+    if aggs:
+        for v, c, _ in aggs:
+            rhs = " + ".join(f"{b:.3g}·{o}" for o, b in c.items())
+            out.append(f"identidad: {v} ≈ {rhs} ({v} parece el agregado; componentes: {', '.join(c)})")
+    else:
+        v, c, _ = max(eqs, key=lambda e: (e[2], len(e[1])))
+        if c:
+            rhs = " ".join(f"{'+' if b >= 0 else '−'} {abs(b):.3g}·{o}" for o, b in c.items())
+            out.append(f"combinación lineal exacta: {v} ≈ {rhs.lstrip('+ ')} (sin agregado claro)")
+    return out
