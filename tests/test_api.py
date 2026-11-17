@@ -30,7 +30,7 @@ def test_discover_tabular_schema(tmp_path):
     assert isinstance(r, DiscoveryResult)
     A = r.config["algorithms_run"]
     assert list(r.edges.columns) == FIXED_COLUMNS_HEAD + [f"freq_{a}" for a in A] + FIXED_COLUMNS_TAIL
-    assert r.edges.attrs["schema_version"] == "1.0"
+    assert r.edges.attrs["schema_version"] == "1.1"  # §1.3 + pag_mark, posible_confusor, half_agreement (VAL)
     r.to_csv(tmp_path / "e.csv"); r.to_json(tmp_path / "r.json")
     assert len(pd.read_csv(tmp_path / "e.csv")) == len(r.edges)
     js = json.load(open(tmp_path / "r.json"))

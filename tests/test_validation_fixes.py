@@ -1,0 +1,189 @@
+"""Cambios VAL-n (informe de validación independiente): FDR, determinismo, modos y avisos."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from causal_pipeline import discover
+from causal_pipeline.discovery.algorithms import fdr_prune_graph
+
+
+def _ar_indep(p=20, T=500, seed=1):
+    rng = np.random.default_rng(seed)
+    phi = rng.uniform(0.3, 0.9, p)
+    X = np.zeros((T + 200, p)); E = rng.standard_normal((T + 200, p))
+    for t in range(1, T + 200):
+        X[t] = phi * X[t - 1] + E[t]
+    return pd.DataFrame(X[200:], columns=[f"v{i}" for i in range(p)])
+
+
+# ── VAL-1: FDR poda el grafo ─────────────────────────────
+
+def test_fdr_prune_graph_unit():
+    G = np.full((2, 2, 2), "", dtype="<U3")
+    G[0, 1, 0], G[1, 0, 0] = "-->", "<--"
+    G[0, 1, 1] = "-->"
+    P = np.zeros((2, 2, 2)); P[1, 0, 0] = 0.5; P[0, 1, 1] = 0.02
+    out = fdr_prune_graph(G, P, 0.01)
+    assert out[0, 1, 0] == "" and out[1, 0, 0] == "" and out[0, 1, 1] == ""
+    assert (G[0, 1, 0] == "-->")  # no modifica la entrada
+
+
+def test_fdr_true_prunes_pcmci_edges():
+    df = _ar_indep()
+    kw = dict(mode="timeseries", algorithms=["pcmciplus"], n_bootstrap=0, seed=0, tau_max=3,
+              latent_check=False, split_halves=False)
+    r0 = discover(df, **kw)
+    r1 = discover(df, fdr=True, **kw)
+    cross = lambda r: [e for e in r.per_algorithm["pcmciplus"].edges() if e.source != e.target]  # noqa: E731
+    assert len(cross(r1)) < len(cross(r0))           # todas las cruzadas son falsas
+    pm = r1.per_algorithm["pcmciplus"].meta["p_matrix"]
+    idx = {v: i for i, v in enumerate(r1.variables)}
+    for e in r1.per_algorithm["pcmciplus"].edges():  # todo lo que queda tiene q ≤ alpha
+        assert pm[idx[e.source], idx[e.target], e.lag] <= 0.01
+
+
+def test_fdr_true_prunes_bootstrap_replicas():
+    df = _ar_indep()
+    kw = dict(mode="timeseries", algorithms=["pcmciplus"], n_bootstrap=3, seed=0, tau_max=3,
+              latent_check=False, split_halves=False)
+    f0 = discover(df, **kw).frequencies["pcmciplus"]
+    f1 = discover(df, fdr=True, **kw).frequencies["pcmciplus"]
+    off = ~np.eye(f0.shape[0], dtype=bool)[:, :, None].repeat(f0.shape[2], axis=2)
+    assert f1[off].sum() < f0[off].sum()
+
+
+def test_fdr_tabular_warns():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.standard_normal((300, 4)), columns=list("abcd"))
+    r = discover(df, algorithms=["pc"], n_bootstrap=0, fdr=True)
+    assert any("fdr=True solo afecta" in w for w in r.warnings)
+
+
+# ── VAL-2: determinismo ──────────────────────────────────
+
+def test_determinism_not_triggered_when_p_ge_n():
+    df = pd.DataFrame(np.random.default_rng(0).standard_normal((50, 60)))
+    r = discover(df, algorithms=["pc"], n_bootstrap=0, latent_check=False)
+    assert not any("Dependencia determinista" in w for w in r.warnings)
+    assert any("p ≥ n" in w for w in r.warnings)
+
+
+def test_deterministic_variables_guard():
+    from causal_pipeline.discovery.diagnostics import deterministic_variables
+    X = np.random.default_rng(0).standard_normal((50, 60))
+    assert deterministic_variables(X, [f"v{i}" for i in range(60)]) == {}
+    Y = np.random.default_rng(1).standard_normal((300, 3)); Y = np.c_[Y, Y.sum(1)]
+    assert set(deterministic_variables(Y, list("abcd"))) == set("abcd")
+
+
+def test_determinism_skipped_with_few_dof():
+    df = pd.DataFrame(np.random.default_rng(0).standard_normal((25, 20)))
+    r = discover(df, algorithms=["pc"], n_bootstrap=0, latent_check=False)
+    assert not any("Dependencia determinista" in w for w in r.warnings)
+    assert any("Diagnóstico de determinismo omitido" in w for w in r.warnings)
+
+
+def test_identity_names_aggregate_and_components():
+    rng = np.random.default_rng(0)
+    n = 400
+    C, I, G, NX = rng.standard_normal((4, n)) + np.array([[5], [2], [3], [0]])
+    df = pd.DataFrame({"C": C, "I": I, "G": G, "NX": NX, "Y": C + I + G + NX})
+    r = discover(df, algorithms=["ges"], n_bootstrap=0, latent_check=False)
+    w = [x for x in r.warnings if "Dependencia determinista" in x]
+    assert w and "Y parece el agregado" in w[0] and "componentes: C, I, G, NX" in w[0]
+
+
+# ── VAL-3: cambios de modo explícitos ────────────────────
+
+def test_auto_timeseries_mode_warns():
+    df = _ar_indep(p=3, T=200)
+    df.index = pd.date_range("2000-01-01", periods=len(df), freq="D")
+    r = discover(df, algorithms=["pcmciplus"], n_bootstrap=0, tau_max=1,
+                 latent_check=False, split_halves=False)
+    assert r.mode == "timeseries" and "automáticamente" in r.config["mode_reason"]
+    assert any("modo series elegido automáticamente" in w for w in r.warnings)
+
+
+def test_discrete_mode_warns():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(rng.integers(1, 6, size=(300, 3)), columns=["a", "b", "c"])
+    r = discover(df, algorithms=["pc"], n_bootstrap=0, latent_check=False)
+    assert r.config["discrete"] and "DISCRETOS" in r.config["mode_reason"]
+    assert any("Modo discreto activado automáticamente" in w for w in r.warnings)
+
+
+# ── VAL-4: confusores ocultos señalados ──────────────────
+
+def test_latent_confounder_flagged():
+    rng = np.random.default_rng(0)
+    n = 3000
+    w1, w2, L = rng.standard_normal((3, n))
+    df = pd.DataFrame({"W1": w1, "W2": w2,
+                       "X": 0.8 * w1 + 0.8 * L + rng.standard_normal(n),
+                       "Y": 0.8 * w2 + 0.8 * L + rng.standard_normal(n)})
+    r = discover(df, n_bootstrap=5, seed=0)
+    row = r.edges[r.edges.source.isin(["X", "Y"]) & r.edges.target.isin(["X", "Y"])].iloc[0]
+    assert row.in_consensus and row.pag_mark == "<->" and bool(row.posible_confusor)
+    assert any("posible confusor oculto" in w for w in r.warnings)
+    off = discover(df, n_bootstrap=5, seed=0, latent_check=False)
+    assert (off.edges.pag_mark == "n/a").all() and not off.edges.posible_confusor.any()
+
+
+# ── VAL-5: quiebre de régimen y estacionalidad ───────────
+
+def _var_flip(T=600, flip=True, seed=0):
+    rng = np.random.default_rng(seed)
+    X = np.zeros((T, 3))
+    for t in range(1, T):
+        s = -1.0 if (flip and t >= T // 2) else 1.0
+        X[t, 0] = 0.5 * X[t - 1, 0] + rng.standard_normal()
+        X[t, 1] = 0.5 * X[t - 1, 1] + s * 0.7 * X[t - 1, 0] + rng.standard_normal()
+        X[t, 2] = 0.5 * X[t - 1, 2] + s * 0.7 * X[t - 1, 1] + rng.standard_normal()
+    return pd.DataFrame(X, columns=["a", "b", "c"])
+
+
+def test_split_halves_warns_on_regime_break():
+    kw = dict(mode="timeseries", algorithms=["pcmciplus"], n_bootstrap=5, tau_max=2, seed=0,
+              latent_check=False)
+    r = discover(_var_flip(flip=True), **kw)
+    assert any("cambio de régimen" in w for w in r.warnings)
+    assert r.edges.half_agreement.notna().all()
+    r0 = discover(_var_flip(flip=False), **kw)
+    assert not any("cambio de régimen" in w for w in r0.warnings)
+
+
+def _seasonal(T=300, seed=0):
+    rng = np.random.default_rng(seed)
+    t = np.arange(T)
+    cols = {}
+    for i in range(3):
+        e = rng.standard_normal(T); x = np.zeros(T)
+        for k in range(1, T):
+            x[k] = 0.3 * x[k - 1] + e[k]
+        cols[f"S{i}"] = 2.0 * np.sin(2 * np.pi * t / 12 + 0.2 * i) + x
+    return pd.DataFrame(cols, index=pd.period_range("1995-01", periods=T, freq="M"))
+
+
+def test_seasonality_warning_and_deseasonalize():
+    kw = dict(algorithms=["pcmciplus"], n_bootstrap=5, seed=0, latent_check=False, split_halves=False)
+    r = discover(_seasonal(), **kw)
+    assert any("Posible estacionalidad (periodo 12)" in w for w in r.warnings)
+    c = r.edges[r.edges.in_consensus & (r.edges.source != r.edges.target)]
+    assert len(c) > 0                                      # sin tratar: aristas espurias
+    r2 = discover(_seasonal(), deseasonalize=True, **kw)
+    c2 = r2.edges[r2.edges.in_consensus & (r2.edges.source != r2.edges.target)]
+    assert len(c2) == 0
+    with pytest.raises(ValueError, match="deseasonalize"):
+        discover(_seasonal().reset_index(drop=True), mode="timeseries", deseasonalize=True, **kw)
+
+
+# ── VAL-6 (C): datos multiplicativos ─────────────────────
+
+def test_multiplicative_warning():
+    rng = np.random.default_rng(0)
+    K, L = rng.lognormal(0, 1, (2, 800))
+    df = pd.DataFrame({"K": K, "L": L, "Q": K ** 0.4 * L ** 0.6 * rng.lognormal(0, 0.2, 800)})
+    r = discover(df, algorithms=["pc"], n_bootstrap=0, latent_check=False)
+    assert any("logaritmos" in w for w in r.warnings)
+    r2 = discover(np.log(df), algorithms=["pc"], n_bootstrap=0, latent_check=False)
+    assert not any("logaritmos" in w for w in r2.warnings)

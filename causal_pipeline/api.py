@@ -19,6 +19,7 @@ import pandas as pd
 
 from .graph import CausalGraph
 from .discovery import algorithms as algs_mod
+from .discovery import checks
 from .discovery import diagnostics as diag
 from .discovery.aggregate import (build_edge_table, compute_strength, consensus_graph,
                                   count_runs, sort_edges, SCHEMA_VERSION)
@@ -227,6 +228,10 @@ def discover(
     n_jobs: int = 1,
     strict: bool = False,
     fdr: bool = False,
+    latent_check: bool = True,
+    split_halves: bool | None = None,
+    deseasonalize: bool = False,
+    season_period: int | None = None,
 ) -> DiscoveryResult:
     """
     Descubrimiento causal por ensamble con remuestreo.
@@ -235,6 +240,12 @@ def discover(
     (``adjacency_freq``), el grafo de consenso, los grafos por algoritmo,
     diagnósticos, avisos y fallos. ``n_jobs`` se registra pero la ejecución
     es secuencial en esta versión.
+
+    ``fdr=True`` (series): poda las aristas de PCMCI+ cuyo p-valor ajustado por BH supera
+    ``alpha``. ``latent_check``: corre FCI (tabular) o LPCMCI (series) como diagnóstico sin
+    voto y rellena ``pag_mark``/``posible_confusor``. ``split_halves`` (por defecto en series):
+    repite las corridas completas en cada mitad y rellena ``half_agreement``.
+    ``deseasonalize``: resta medias estacionales (``season_period`` o la frecuencia del índice).
     """
     t_start = time.perf_counter()
     budget = budget or Budget()
@@ -246,7 +257,16 @@ def discover(
 
     if not isinstance(data, pd.DataFrame):
         data = pd.DataFrame(data)
+    requested_mode = mode
     mode = _detect_mode(data, mode)
+    if requested_mode == "auto":
+        mode_reason = (f"modo series elegido automáticamente: el índice es "
+                       f"{type(data.index).__name__}" if mode == "timeseries" else
+                       "modo tabular elegido automáticamente: el índice no es de fechas")
+        if mode == "timeseries":
+            warns.append(mode_reason + "; use mode='tabular' si los datos son de corte transversal")
+    else:
+        mode_reason = f"modo {mode} indicado por el usuario"
     _validate_params(n_bootstrap, alpha, min_stability, report_min_freq, subsample_frac)
     df = data.copy()
     str_cols = [str(c) for c in df.columns]
@@ -258,6 +278,12 @@ def discover(
 
     # 1. Validación
     discrete = mode == "tabular" and _is_discrete(df)
+    if discrete:
+        mode_reason += ("; datos DISCRETOS: todas las columnas son categóricas o enteras con ≤ 10 "
+                        "niveles")
+        warns.append("Modo discreto activado automáticamente (todas las columnas son categóricas o "
+                     "enteras con ≤ 10 niveles): tests G²/BDeu, sin estandarizar, strength=NaN, "
+                     "DirectLiNGAM omitido y más lento. Convierta a float si son escalas continuas")
     if discrete:
         df = df.apply(lambda s: pd.Series(pd.Categorical(s).codes, index=s.index).replace(-1, np.nan))
     else:
@@ -276,6 +302,15 @@ def discover(
     df, prior = _drop_constant(df, prior, warns, diagnostics, "constant", "")
     names = list(df.columns)
     p = len(names)
+    if not discrete:
+        mult = checks.multiplicative_columns(df)
+        diagnostics["multiplicative"] = mult
+        if mult:
+            warns.append(f"Columnas positivas y muy asimétricas {mult}: si las relaciones son "
+                         "multiplicativas (producción, precios, razones), use logaritmos; en niveles "
+                         "la orientación lineal puede invertirse")
+    if fdr and mode == "tabular":
+        warns.append("fdr=True solo afecta a PCMCI+ (series); en tabular no hay p-valores por arista")
 
     # 2. Algoritmos solicitados
     requested = list(algorithms) if algorithms is not None else \
@@ -313,6 +348,19 @@ def discover(
                                        f" tras transform='{transform}'")
             names = list(df.columns)
             p = len(names)
+        period = season_period or checks.season_period_from_index(data.index)
+        if period:
+            seas = checks.seasonal_series(df, period)
+            diagnostics["seasonality"] = {"period": period, "series": seas}
+            if deseasonalize:
+                df = checks.deseasonalize(df, period)
+                warns.append(f"Series desestacionalizadas (medias por estación, periodo {period})")
+            elif len(seas) >= 1:
+                warns.append(f"Posible estacionalidad (periodo {period}) en {sorted(seas)}: la "
+                             "estacionalidad común crea aristas espurias; use deseasonalize=True o "
+                             "desestacionalice antes")
+        elif deseasonalize:
+            raise ValueError("deseasonalize=True requiere season_period o un índice mensual/trimestral")
         T = len(df)
         tau0 = eff_tau = budget.tau_max_default if tau_max is None else int(tau_max)
         if eff_tau < 1:
@@ -337,12 +385,26 @@ def discover(
 
     # 5. Diagnósticos de fidelidad y gaussianidad
     deterministic: dict[str, float] = {}
+    if n <= p:
+        warns.append(f"p ≥ n (p={p}, n={n}): el problema está sub-identificado; los resultados "
+                     "no son fiables y el diagnóstico de determinismo se omite")
+    elif n < 10 * p:
+        warns.append(f"Muestra pequeña para p={p} variables (n={n} < 10·p): baja potencia")
     if not discrete:
-        deterministic = diag.deterministic_variables(X, names)
-        diagnostics["deterministic"] = deterministic
+        if not diag.deterministic_identifiable(n, p):
+            diagnostics["deterministic"] = None
+            if n > p:
+                warns.append(f"Diagnóstico de determinismo omitido: n − p = {n - p} < "
+                             f"{diag.MIN_RESID_DOF} grados de libertad")
+        else:
+            deterministic = diag.deterministic_variables(X, names)
+            diagnostics["deterministic"] = deterministic
         if deterministic:
+            ids = diag.describe_identities(df[list(deterministic)], list(deterministic))
+            diagnostics["identities"] = ids
             warns.append("Dependencia determinista (R² > 0.999; viola fidelidad): " +
-                         ", ".join(f"{v} (R²={r2:.5f})" for v, r2 in deterministic.items()))
+                         ", ".join(f"{v} (R²={r2:.5f})" for v, r2 in deterministic.items()) +
+                         ("; " + "; ".join(ids) if ids else ""))
         g_info = diag.gaussianity(X, names, tau_max=eff_tau)
         diagnostics["gaussianity"] = g_info
     else:
@@ -460,6 +522,47 @@ def discover(
         if not isinstance(s, pd.Series) or s.name is None:
             raise ValueError("Cada edge_scorer debe devolver una pd.Series con nombre")
         edges[s.name] = s.reindex(edges.index)
+    latent_limit = 100 if mode == "tabular" else budget.max_vars_full  # FCI es barato; LPCMCI no
+    if latent_check and len(edges) and p <= latent_limit:
+        t0 = time.perf_counter()
+        try:
+            marks, method = checks.latent_marks(edges, X, names, mode, alpha, eff_tau,
+                                                fci_graph=per_alg.get("fci"), discrete=discrete,
+                                                pc_max_k=pc_max_k)
+            edges["pag_mark"] = marks
+            edges["posible_confusor"] = [m in checks.CONFOUNDER_MARKS for m in marks]
+            diagnostics["latent_check"] = {"method": method}
+            sus = edges[edges.in_consensus & edges.posible_confusor & (edges.source != edges.target)]
+            if len(sus):
+                warns.append(
+                    f"{len(sus)} aristas del consenso con posible confusor oculto según {method.upper()} "
+                    f"(marca {'/'.join(checks.CONFOUNDER_MARKS)}; ver columnas pag_mark y "
+                    "posible_confusor): no las interprete como efectos causales sin más")
+        except Exception as exc:  # anotado
+            warns.append(f"Diagnóstico de confusores ocultos falló: {type(exc).__name__}: {exc}")
+        timings["latent_check"] = time.perf_counter() - t0
+    elif latent_check and len(edges):
+        diagnostics["latent_check"] = {"method": None,
+                                       "reason": f"p={p} > límite {latent_limit} del diagnóstico"}
+        warns.append(f"Diagnóstico de confusores ocultos omitido por tamaño (p={p} > {latent_limit}); "
+                     "pag_mark='n/a'")
+    do_halves = (mode == "timeseries") if split_halves is None else bool(split_halves)
+    if do_halves and len(edges):
+        t0 = time.perf_counter()
+        agree, info = checks.half_sample_agreement(
+            edges, lambda a, Xh: algs_mod.get_runner(a)(Xh, names, ctx), list(runs), X, names, max_lag)
+        edges["half_agreement"] = agree
+        diagnostics["halves"] = info
+        cons = edges[edges.in_consensus & (edges.source != edges.target)]
+        unstable = int((cons.half_agreement < 0.5).sum())
+        missing = info.get("stable_in_both_halves_not_in_consensus", [])
+        diagnostics["halves"]["n_unstable_consensus"] = unstable
+        if (len(cons) and unstable / len(cons) >= 0.25) or missing:
+            warns.append(
+                f"Posible cambio de régimen: {unstable} aristas del consenso discrepan entre la primera "
+                f"y la segunda mitad (half_agreement < 0.5) y {len(missing)} aparecen en ambas mitades "
+                "pero no en el consenso; corra el descubrimiento por subperiodos")
+        timings["split_halves"] = time.perf_counter() - t0
     edges = sort_edges(edges)
     edges.attrs["schema_version"] = SCHEMA_VERSION
     consensus = consensus_graph(edges, names, max_lag)
@@ -467,7 +570,7 @@ def discover(
     freqs = {a: c.freq for a, c in counts.items()}
     timings["total"] = time.perf_counter() - t_start
     config = {
-        "mode": mode, "discrete": discrete, "algorithms": requested, "algorithms_run": list(runs),
+        "mode": mode, "mode_reason": mode_reason, "discrete": discrete, "algorithms": requested, "algorithms_run": list(runs),
         "alpha": alpha, "tau_max": eff_tau if mode == "timeseries" else 0,
         "n_bootstrap": eff_boot, "n_bootstrap_effective": n_boot_eff,
         "subsample_frac": subsample_frac, "block_length": bl if mode == "timeseries" else None,
@@ -475,7 +578,8 @@ def discover(
         "lingam_threshold": lingam_threshold, "standardize": std_info, "transform": transform,
         "pc_max_k": pc_max_k, "pc_uc_rule": algs_mod.PC_UC_RULE, "fdr": fdr,
         "preselection": candidates is not None, "seed": seed, "n_jobs": n_jobs,
-        "strict": strict, "prior": prior.to_dict(), "budget": asdict(budget), "n_obs": n,
+        "strict": strict, "latent_check": latent_check, "split_halves": do_halves,
+        "deseasonalize": deseasonalize, "prior": prior.to_dict(), "budget": asdict(budget), "n_obs": n,
     }
     return DiscoveryResult(edges=edges, consensus=consensus, per_algorithm=per_alg,
                            frequencies=freqs, diagnostics=diagnostics, warnings=warns,
