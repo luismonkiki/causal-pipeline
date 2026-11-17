@@ -175,32 +175,75 @@ def _pcmci_args(names: list[str], ctx: AlgoContext) -> dict:
     if not ctx.prior.is_empty() or ctx.link_candidates is not None:
         args["link_assumptions"] = ctx.prior.to_link_assumptions(names, ctx.tau_max,
                                                                  ctx.link_candidates)
-    if ctx.fdr:
-        args["fdr_method"] = "fdr_bh"
-    return args
+    return args  # la FDR (si ctx.fdr) se aplica después con bh_qvalues sobre todos los enlaces
 
 
-def fdr_prune_graph(graph: np.ndarray, p_matrix: np.ndarray, alpha: float) -> np.ndarray:
-    """Re-umbraliza un grafo de tigramite con los q-valores (p ajustados por FDR).
+def bh_qvalues(p_matrix: np.ndarray, mask: np.ndarray | None = None) -> np.ndarray:
+    """q-valores de Benjamini-Hochberg sobre TODOS los enlaces probados, incluidos los
+    contemporáneos (cada par contemporáneo cuenta una vez).
 
-    ``run_pcmciplus(fdr_method=...)`` solo ajusta ``p_matrix``; el grafo no cambia. Aquí se
-    eliminan las celdas con q > alpha conservando las marcas de las demás. En lag 0 el par
-    se elimina en ambos sentidos si cualquiera de las dos celdas supera alpha.
+    tigramite (``fdr_method="fdr_bh"``) excluye por defecto los enlaces contemporáneos de la
+    corrección y no re-umbraliza el grafo; por eso se calcula aquí.
+    ``mask[i, j, τ]`` = enlace probado (por defecto, todos salvo la diagonal en lag 0).
+    """
+    P = np.asarray(p_matrix, dtype=float)
+    N, _, L = P.shape
+    if mask is None:
+        mask = np.ones_like(P, dtype=bool)
+    mask = mask.copy()
+    mask[np.arange(N), np.arange(N), 0] = False
+    m0 = mask[:, :, 0] | mask[:, :, 0].T
+    mask[:, :, 0] = np.triu(m0, 1)  # un solo representante por par contemporáneo
+    vals = P[mask]
+    q = np.ones_like(P)
+    if vals.size:
+        order = np.argsort(vals)
+        ranked = vals[order] * vals.size / np.arange(1, vals.size + 1)
+        ranked = np.minimum.accumulate(ranked[::-1])[::-1]
+        qv = np.empty_like(vals)
+        qv[order] = np.minimum(ranked, 1.0)
+        q[mask] = qv
+    q[:, :, 0] = np.minimum(q[:, :, 0], q[:, :, 0].T)  # simetrizar lag 0
+    return q
+
+
+def _tested_mask(link_assumptions, N: int, L: int) -> np.ndarray | None:
+    if link_assumptions is None:
+        return None
+    mask = np.zeros((N, N, L), dtype=bool)
+    for j, links in link_assumptions.items():
+        for (i, lag) in links:
+            mask[i, j, abs(lag)] = True
+    return mask
+
+
+def fdr_prune_graph(graph: np.ndarray, q_matrix: np.ndarray, alpha: float) -> np.ndarray:
+    """Elimina del grafo de tigramite las celdas con q > alpha (conserva las marcas del resto).
+
+    En lag 0 el par se elimina en ambos sentidos si cualquiera de las dos celdas supera alpha.
     """
     g = np.array(graph, copy=True)
-    P = np.asarray(p_matrix, dtype=float)
-    drop = P > alpha
+    drop = np.asarray(q_matrix, dtype=float) > alpha
     drop[:, :, 0] = drop[:, :, 0] | drop[:, :, 0].T
     g[drop] = ""
     return g
 
 
+def _apply_fdr(graph, p_matrix, ctx: AlgoContext, args: dict):
+    P = np.asarray(p_matrix, dtype=float)
+    q = bh_qvalues(P, _tested_mask(args.get("link_assumptions"), P.shape[0], P.shape[2]))
+    return fdr_prune_graph(graph, q, ctx.alpha), q
+
+
 def run_pcmciplus(X: np.ndarray, names: list[str], ctx: AlgoContext) -> CausalGraph:
-    res = _pcmci(X, names).run_pcmciplus(**_pcmci_args(names, ctx))
-    graph = fdr_prune_graph(res["graph"], res["p_matrix"], ctx.alpha) if ctx.fdr else res["graph"]
+    args = _pcmci_args(names, ctx)
+    res = _pcmci(X, names).run_pcmciplus(**args)
+    graph, pm = res["graph"], np.asarray(res["p_matrix"])
+    if ctx.fdr:
+        graph, pm = _apply_fdr(graph, pm, ctx, args)
     g = adapters.from_tigramite(graph, names)
     g.max_lag = ctx.tau_max
-    g.meta["p_matrix"] = np.asarray(res["p_matrix"])
+    g.meta["p_matrix"] = pm  # q-valores BH si ctx.fdr
     g.meta["val_matrix"] = np.asarray(res["val_matrix"])
     return g
 
@@ -208,14 +251,15 @@ def run_pcmciplus(X: np.ndarray, names: list[str], ctx: AlgoContext) -> CausalGr
 def bootstrap_pcmciplus(X: np.ndarray, names: list[str], ctx: AlgoContext,
                         n_bootstrap: int, block_length: int) -> list[CausalGraph]:
     """Bagged-PCMCI+ (Debeire et al. 2024): bootstrap por bloques nativo de tigramite."""
+    args = _pcmci_args(names, ctx)
     out = _pcmci(X, names).run_bootstrap_of(
-        method="run_pcmciplus", method_args=_pcmci_args(names, ctx),
+        method="run_pcmciplus", method_args=args,
         boot_samples=n_bootstrap, boot_blocklength=block_length, seed=ctx.seed)
     graphs = []
     boot = out["boot_results"]
     for b, gb in enumerate(np.asarray(boot["graph"])):
         if ctx.fdr:
-            gb = fdr_prune_graph(gb, np.asarray(boot["p_matrix"])[b], ctx.alpha)
+            gb, _ = _apply_fdr(gb, np.asarray(boot["p_matrix"])[b], ctx, args)
         g = adapters.from_tigramite(gb, names)
         g.max_lag = ctx.tau_max
         graphs.append(g)

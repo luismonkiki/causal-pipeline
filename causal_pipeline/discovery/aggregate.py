@@ -157,9 +157,29 @@ def build_edge_table(counts: dict[str, RunCounts], names: Sequence[str], max_lag
 
     cols = FIXED_COLUMNS_HEAD + [f"freq_{a}" for a in algs] + FIXED_COLUMNS_TAIL
     df = pd.DataFrame(rows, columns=cols)
+    df = _enforce_dtypes(df)  # también con tabla vacía (si no, df[df.in_consensus] pierde columnas)
     df = sort_edges(df)
     df.attrs["schema_version"] = SCHEMA_VERSION
     return df, warnings
+
+
+_BOOL_COLS = ("in_consensus", "posible_confusor")
+_INT_COLS = ("lag", "n_algorithms", "algo_support", "families_run", "families_support")
+_STR_COLS = ("source", "target", "edge_type", "algorithms", "strength_method", "prior_status",
+             "flags", "pag_mark")
+
+
+def _enforce_dtypes(df: pd.DataFrame) -> pd.DataFrame:
+    for c in df.columns:
+        if c in _BOOL_COLS:
+            df[c] = df[c].astype(bool)
+        elif c in _INT_COLS:
+            df[c] = df[c].astype(int)
+        elif c in _STR_COLS:
+            df[c] = df[c].astype(object)
+        else:
+            df[c] = df[c].astype(float)
+    return df
 
 
 def _swap(row: dict) -> None:

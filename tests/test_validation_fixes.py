@@ -28,6 +28,23 @@ def test_fdr_prune_graph_unit():
     assert (G[0, 1, 0] == "-->")  # no modifica la entrada
 
 
+def test_bh_qvalues_include_contemporaneous():
+    from causal_pipeline.discovery.algorithms import bh_qvalues
+    from statsmodels.stats.multitest import multipletests
+    rng = np.random.default_rng(0)
+    N, L = 6, 3
+    P = rng.uniform(size=(N, N, L))
+    P[:, :, 0] = np.triu(P[:, :, 0], 1) + np.triu(P[:, :, 0], 1).T
+    q = bh_qvalues(P)
+    iu = np.triu_indices(N, 1)
+    lag_mask = np.ones((N, N, L), bool); lag_mask[:, :, 0] = False
+    vals = np.r_[P[:, :, 0][iu], P[lag_mask]]
+    ref = multipletests(vals, method="fdr_bh")[1]
+    got = np.r_[q[:, :, 0][iu], q[lag_mask]]
+    np.testing.assert_allclose(got, ref)
+    assert np.allclose(q[:, :, 0], q[:, :, 0].T)
+
+
 def test_fdr_true_prunes_pcmci_edges():
     df = _ar_indep()
     kw = dict(mode="timeseries", algorithms=["pcmciplus"], n_bootstrap=0, seed=0, tau_max=3,
@@ -40,6 +57,12 @@ def test_fdr_true_prunes_pcmci_edges():
     idx = {v: i for i, v in enumerate(r1.variables)}
     for e in r1.per_algorithm["pcmciplus"].edges():  # todo lo que queda tiene q ≤ alpha
         assert pm[idx[e.source], idx[e.target], e.lag] <= 0.01
+    # contemporáneas: tigramite no las corrige; aquí sí (criterio de 08_repro, p=60)
+    assert not [e for e in cross(r1) if e.lag == 0]
+    raw = r0.per_algorithm["pcmciplus"].meta["p_matrix"]
+    off = ~np.eye(raw.shape[0], dtype=bool)
+    assert (pm[:, :, 0][off] >= raw[:, :, 0][off] - 1e-12).all()
+    assert (pm[:, :, 0][off] > raw[:, :, 0][off] + 1e-9).any()  # q > p también en lag 0
 
 
 def test_fdr_true_prunes_bootstrap_replicas():
@@ -187,3 +210,13 @@ def test_multiplicative_warning():
     assert any("logaritmos" in w for w in r.warnings)
     r2 = discover(np.log(df), algorithms=["pc"], n_bootstrap=0, latent_check=False)
     assert not any("logaritmos" in w for w in r2.warnings)
+
+
+def test_empty_edge_table_keeps_columns():
+    rng = np.random.default_rng(4)
+    df = pd.DataFrame(np.cumsum(rng.standard_normal((500, 2)), axis=0), columns=["a", "b"])
+    r = discover(df, mode="timeseries", algorithms=["pcmciplus"], n_bootstrap=10, transform="diff",
+                 seed=4, fdr=True)
+    assert len(r.edges) == 0 and r.edges["in_consensus"].dtype == bool
+    c = r.edges[r.edges.in_consensus]
+    assert "source" in c.columns
