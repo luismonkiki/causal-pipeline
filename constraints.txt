@@ -4,6 +4,7 @@ ast-serialize==0.13.1
 autograd==1.9.1
 causal-learn==0.1.4.8
 causaldisco==0.3.0
+causalicp==0.1.1
 cffi==2.1.1
 clarabel==0.11.1
 click==8.5.1
@@ -97,6 +98,7 @@ sparsediffpy==0.6.1
 sqlalchemy==2.1.8
 statsmodels==0.15.0
 sympy==1.14.0
+termcolor==3.3.0
 threadpoolctl==3.8.0
 tigramite==5.2.10.1
 tqdm==4.70.1
