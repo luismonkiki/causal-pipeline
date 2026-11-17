@@ -180,6 +180,80 @@ BOSS a empates (sugerencia S1 del REVISOR).
   El criterio inicial, que usaba también `half_agreement < 0.5`, avisaba en 2–3 de 8 corridas
   de los casos base.
 
+### REV4 (revisión de la iteración 4)
+
+- **`posible_confusor` (booleano) se sustituye por `confusor_check`**, con los valores
+  `descartado`, `indicado`, `no_descartado` y `no_evaluado`. El esquema pasa a la versión 1.2.
+  Medición del revisor en tabular: la cola de FCI aparece en 0 de 66 aristas espurias por
+  latente y en 47 de 267 verdaderas; `<->` en el 23 % de las espurias frente al 16 % de las
+  verdaderas. En series no es fiable: LPCMCI marcó `-->` en 4 de 12 espurias. Si FCI no evaluó
+  el par, el valor es `no_evaluado` y nunca se lee como «sin confusor». Siempre se emite un
+  aviso general de suficiencia causal.
+- **`q_value` es ahora una columna aparte.** `p_value` conserva el p nativo
+  (`config["p_value_kind"]="p"`); con `fdr=True`, `q_value` lleva el q BH
+  (`config["q_value_kind"]="q_bh"`).
+- **Salvedad sobre el BH.** El BH sobre la `p_matrix` de PCMCI+ es un control **heurístico**:
+  - esos p-valores no son válidos después de la selección;
+  - la poda se hace después de orientar, así que una orientación puede apoyarse en aristas
+    ya podadas.
+- **Periodo estacional** decidido por el tipo de offset: minutos, horas, días y semanas dan
+  None.
+- **Identidades:** si una forma de la identidad tiene todos los coeficientes positivos pero no
+  es una suma simple, se describe como «posible agregado» y se listan las otras formas.
+- Los fallos del descubrimiento en una de las mitades se anotan en `warnings`.
+
+### Addendum 01 (R36–R50): hipótesis rankeadas
+
+- **Base y penalizaciones (R42).** El nivel base se calcula solo con las pruebas. Las
+  penalizaciones de R43 se aplican una sola vez, como resta, y no bloquean además el nivel 3.
+  Es la única lectura compatible con `test_flags_apply`, que inyecta cada bandera en una fila
+  de nivel base 4.
+- **Nula estacional (R40a).** Si se conoce el periodo estacional (índice mensual o trimestral,
+  o `season_period`), la nula de la fuente no es un desfase circular arbitrario sino una
+  **permutación de ciclos completos**, alineados en fase. El desfase arbitrario rompe la fase
+  estacional y daba p = 0.01 a las aristas espurias contemporáneas de E4 (6 de 10 semillas con
+  alguna arista replicada). Restringirlo a múltiplos del periodo deja solo unos 6 desfases
+  posibles con T_C ≈ 110, una nula demasiado gruesa. Las aristas verdaderas rezagadas se
+  conservan: H7 da el 100 % con nivel ≥ 2.
+- **Informatividad del entorno en series (R39).** ANOVA y Levene se calculan sobre las
+  innovaciones AR(τ) de la fuente (pre-blanqueo). Sobre la serie cruda, los bloques de una
+  serie persistente «parecían informativos». Por eso la espuria de H5 llegaba al nivel 4 en
+  3 de 5 semillas; con el pre-blanqueo, en 0 de 5 (`test_informative_prewhitened_ts`).
+- **Entornos.** `environments="detect"` (ruptures, P1) no se implementó y da `ValueError`.
+  Un str continuo con más de 20 niveles, o una Serie con el nombre de una variable analizada,
+  da `ValueError` salvo que la variable esté en el tier 0. También se rechazan las etiquetas
+  con más de n/20 niveles.
+- **ICP completo (R41, P1).** Solo en tabular, con `causalicp` 0.1.1 (extra `[icp]`). En series
+  `icp_parent` queda en NaN: no está definido cómo tratar los rezagos propios.
+- **Generadores del banco H.**
+  - **H6 y H9 usan `confirm_frac=0.7`.** Con 0.5, C empieza después del cambio de régimen
+    (T/2), así que C no lo contiene y la invarianza no puede verlo por construcción.
+  - **H8** usa una estructura fija con fuentes raíz (X0 y X1) cuyo ruido cambia por tercios.
+    Con estructuras aleatorias casi todo objetivo es también fuente, y su mecanismo queda
+    intervenido: ICP rechaza correctamente, y el 60 % de las aristas salía `no_invariante`.
+  - El nivel H usa `n_bootstrap=20` para caber en 30 min.
+  - H10 junta 8 celdas tabulares del validador (no el factorial completo).
+  - La monotonía de H10 se evalúa por escenario.
+- **Pisos de R48 que NO se cumplen (no se bajó ninguno):**
+  - **H4 (confusor oculto tabular):**
+    - (i) pares latentes con nivel ≤ 1: 0.13, piso 0.50;
+    - (iii) AUC: 0.50, piso 0.65;
+    - (ii) aristas verdaderas con nivel ≥ 2: 0.71, cumple.
+
+    El diagnóstico FCI no discrimina: `indicado` es raro en los pares latentes y la marca
+    `o->` aparece igual en las verdaderas. El piso venía de `logs_07`, que contaba `<->` **u**
+    `o->` con FCI dentro del ensamble. No se reproduce con FCI de una sola corrida en
+    `latent_check`.
+  - **H6 (latente con cambio de varianza):** la espuria queda `no_invariante` con nivel ≤ 2 en
+    3 de 5 semillas, con piso 4. Cuando la varianza del latente domina a la del ruido, el
+    coeficiente de la regresión espuria apenas cambia entre entornos y la prueba de Chow y
+    Levene no tiene potencia. Es una limitación de la invarianza por arista.
+  - Ninguno de los dos se ajustó: requieren decisión del REVISOR.
+- **Lo que el piloto ya mostraba y se confirma (R50).** El confusor oculto con rezago sobrevive
+  a la replicación y a los placebos en el 92 % de los casos (piloto) y en 3 de 5 semillas de
+  H5. El nivel de evidencia no lo resuelve sin entornos que perturben al latente o sin medir
+  la variable.
+
 ## 3. Claves eliminadas de `configs/default.yaml` por no implementadas (R26b)
 
 - `estimand.horizon`, `estimand.target`, `estimand.population` (solo se mostraban).

@@ -104,7 +104,7 @@ decimales, con lo que reescalar columnas no cambia la tabla. Esta invariancia es
 reemplazo en tabular; Bagged-PCMCI+ por bloques y bootstrap de residuos de VARLiNGAM en
 series), no una probabilidad de que la relación sea causal.
 
-### Esquema de `DiscoveryResult.edges` (versión 1.1)
+### Esquema de `DiscoveryResult.edges` (versión 1.2)
 
 Convención: arista `i → j` ⇔ `source = i`, `target = j`; `(i, j, lag)` = x_i(t−lag) → x_j(t).
 
@@ -118,12 +118,13 @@ Convención: arista `i → j` ⇔ `source = i`, `target = j`; `(i, j, lag)` = x_
 | `freq_<ALG>` | estabilidad por algoritmo |
 | `n_algorithms`, `algo_support`, `families_run`, `families_support`, `algorithms` | apoyo por algoritmo y familia (umbral 0.5) |
 | `strength`, `strength_method` | coeficiente MCO estandarizado (`ols_std`) o correlación parcial (`partial_corr`) |
-| `p_value` | p-valor nativo de PCMCI+ (NaN si no aplica) |
+| `p_value` | p-valor nativo de PCMCI+ (NaN si no aplica); `config["p_value_kind"] == "p"` |
+| `q_value` | q-valor BH sobre todos los enlaces probados, solo con `fdr=True` (`config["q_value_kind"] == "q_bh"`); NaN en otro caso |
 | `in_consensus` | `adjacency_freq ≥ min_stability` y compatible con el prior, o requerida |
 | `prior_status` | `""`, `required`, `forbidden`, `tier_violation` |
 | `flags` | `deterministic`, `unit_root_source`, `oriented_by_prior` |
 | `pag_mark` | marca del PAG de FCI (tabular) o LPCMCI (series, p ≤ 30) para el par, en el sentido `source→target`; `""` = no adyacente en el PAG; `n/a` = diagnóstico no ejecutado |
-| `posible_confusor` | `True` si `pag_mark` ∈ {`<->`, `o->`, `<-o`}: el diagnóstico **no puede descartar** un confusor oculto (no vota en el consenso) |
+| `confusor_check` | `descartado` (FCI/LPCMCI pone cola: `-->`/`<--`), `indicado` (`<->`), `no_descartado` (`o->`, `<-o`, `o-o`…) o `no_evaluado` (par no adyacente en el PAG o diagnóstico no ejecutado). **La ausencia de bandera no descarta confusores** |
 | `half_agreement` | series: 1 − \|h₁ − h₂\|, con h_k la fracción de algoritmos que ven el par en la mitad k de la muestra (bajo ⇒ posible cambio de régimen) |
 | `llm_prior`, `novelty` | hook para puntuadores externos (`edge_scorers`); NaN por defecto |
 
@@ -150,11 +151,20 @@ Recomendaciones:
   (p ≳ 30) use además `fdr=True`, que poda las aristas de PCMCI+ con q-valor > `alpha`. Con
   p = 60 y ruido independiente hubo 14–23 aristas falsas con los valores por defecto.
   **Los valores por defecto no se cambiaron.**
-- **Confusores ocultos:** ningún algoritmo del consenso los distingue de un efecto. Mire
-  `posible_confusor`/`pag_mark` y los `warnings`. El diagnóstico (FCI) señala en torno a la
-  mitad de las aristas espurias por latentes, pero también señala una proporción parecida de
-  aristas verdaderas, porque con muestras finitas no puede descartar un confusor. Es una
-  alerta, no un detector.
+- **Confusores ocultos:** el consenso asume suficiencia causal; ningún algoritmo del consenso
+  distingue un confusor de un efecto. `confusor_check` resume el diagnóstico FCI (tabular) o
+  LPCMCI (series). Tasas medidas por el revisor (review_04, 16 corridas tabulares con 15 % de
+  latentes; 6 en series):
+
+  | Clase de arista (tabular) | n | `descartado` (cola FCI) | `indicado` (`<->`) | `no_evaluado` (`""`) |
+  |---|---|---|---|---|
+  | Espuria por latente | 66 | **0/66** | 23 % | 24/66 |
+  | Verdadera | 267 | 47/267 (18 %) | 16 % | 54/267 |
+
+  `descartado` es la única señal fuerte en tabular, y solo bajo los supuestos de FCI
+  (fidelidad, sin sesgo de selección, tests correctos). En series **no es fiable**: LPCMCI marcó
+  `-->` en 4 de 12 espurias. `indicado` y `no_descartado` apenas discriminan. Que no haya
+  bandera **no** significa que no haya confusor.
 - **Estacionalidad:** con índice mensual o trimestral se avisa si hay picos en la
   autocorrelación estacional; `deseasonalize=True` resta las medias por estación.
 - **Quiebres de régimen:** en series se compara la primera mitad de la muestra con la segunda
@@ -169,6 +179,72 @@ Recomendaciones:
 - Las autodependencias X(t−1)→X(t) son filas de la tabla (`source == target`); excluya esas
   filas si solo le interesan las relaciones cruzadas.
 
+### Hipótesis y niveles de evidencia
+
+Para buscar relaciones no estudiadas sin marco teórico, `generate_hypotheses` produce
+**hipótesis causales rankeadas** con un nivel de evidencia ordinal (0–4). Es una escala de
+**supervivencia a pruebas**, no una probabilidad de causalidad.
+
+```python
+from causal_pipeline import generate_hypotheses
+
+res = generate_hypotheses(df, confirm_frac=0.5, seed=0)   # tabular o series (índice de fechas)
+res.hypotheses.head(20)        # una fila por arista (sin autolazos), ordenada por evidencia
+print(res.summary())           # texto en español, una línea por hipótesis
+res.self_loops                 # autodependencias X(t−k)→X(t), aparte
+```
+
+Procedimiento:
+
+1. Se divide la muestra en D (descubrimiento) y C (confirmación). `discover` ve solo D.
+   En series, D es el primer bloque, luego hay un hueco de `tau_max + block_length` y C es el
+   resto.
+2. Cada arista se confirma en C con una correlación parcial, ajustando por los padres de
+   D (estilo MCI en series). Los p-valores se corrigen todos juntos con Benjamini–Yekutieli.
+3. Placebos:
+   - nula de desfase circular de la fuente, en múltiplos del periodo estacional si se conoce;
+     en tabular, permutación de la fuente;
+   - adelanto tipo Sims, condicionado en el pasado y el presente de la fuente.
+4. Invarianza entre entornos, con la prueba de Chow y Levene, y con ICP completo si
+   `causalicp` está instalado. Los entornos son una columna exógena dada por el usuario
+   (`environments="region"`) o, en series, bloques contiguos de C.
+
+| Nivel | Etiqueta | Requisito acumulado |
+|---|---|---|
+| 0 | `asociacion` | Aparece, pero no cumple el nivel 1 o tiene un tope de 0 |
+| 1 | `estable` | En el consenso de D (`adjacency_freq ≥ min_stability`; en series se recomienda 0.8) |
+| 2 | `replicada` | q_BY ≤ 0.05 en C con el mismo signo y placebo de desfase con p ≤ 0.05 |
+| 3 | `sobrevive_controles` | Además, el placebo de adelanto no falla; las banderas de penalización restan 1 cada una |
+| 4 | `invariante` | Además, es invariante entre entornos informativos (e ICP no la excluye) |
+
+Topes: `deterministic` y `prior_violation` → 0; `bidireccional_pag` (`confusor_check == "indicado"`)
+y `confirmacion_insuficiente` → 1; `no_invariante` → 2. Penalizaciones de −1:
+`posible_confusor` (`confusor_check == "no_descartado"`), `desacuerdo_mitades`,
+`estacionalidad_comun` y `entornos_estimados`.
+
+**Sin entornos el máximo es 3.** En tabular no se crean entornos automáticos.
+
+**Lo que cada nivel no garantiza:**
+
+- **Ningún nivel garantiza causalidad**, porque la confusión por una variable oculta
+  estacionaria no se elimina. En el piloto de placebos (SPEC_ADDENDUM_01 §2), la arista
+  espuria creada por un **confusor oculto con rezago** (L(t−1)→Xa, L(t−2)→Xb) sobrevivió a la
+  prueba base, al placebo de adelanto y al desfase circular en el **92 %** de los casos. Solo
+  la invarianza con entornos que perturben al latente, o medir la variable, puede resolverla
+  (banco H5/H6).
+- El nivel 2 no garantiza que no haya un confusor: la replicación también reproduce
+  asociaciones espurias.
+- El nivel 3 no garantiza la ausencia de retroalimentación lenta ni de confusores lentos.
+- El nivel 4 no garantiza nada si los entornos no son exógenos. Nunca defina entornos con el
+  objetivo ni con sus descendientes; el código lo impide para las variables analizadas.
+- `no_invariante` **no** significa «relación falsa»: significa mecanismo inestable entre
+  entornos (cambio de régimen). Y `invariante` con entornos no informativos no es evidencia:
+  ese caso se reporta como `no_informativo`.
+- **Coste:** en series, `latent_check` (LPCMCI) y `split_halves` están activos por defecto y su
+  tiempo aparece en `timings`; se desactivan con `latent_check=False` y `split_halves=False`.
+- La evidencia y la novedad son ejes separados: `novelty`/`rank_novelty` solo se rellenan con
+  `edge_scorers` y nunca se combinan con el nivel.
+
 ### CLI
 
 ```bash
@@ -178,9 +254,13 @@ causal-pipeline discover datos.csv --mode tabular --out salida/ [--config config
 # Demo de extremo a extremo con datos simulados
 causal-pipeline run configs/demo_synthetic.yaml
 
+# Hipótesis rankeadas por nivel de evidencia (hypotheses.csv, self_loops.csv, result.json)
+causal-pipeline hypotheses datos.csv --mode tabular --env region --confirm-frac 0.5 --out salida/
+
 # Banco de validación: results.csv + report.md (empieza por «Dónde falla»)
 causal-pipeline bench --level A --out /tmp/benchA --strict
 causal-pipeline bench --level B --out /tmp/benchB
+causal-pipeline bench --level H --out /tmp/benchH --strict   # escala de evidencia
 ```
 
 ### Tests

@@ -60,3 +60,18 @@ def test_uninformative():
         statuses += list(r.hypotheses.invariance_status)
     st = pd.Series(statuses)
     assert len(st) and (st == "no_informativo").mean() >= 0.9
+
+
+def test_informative_prewhitened_ts():
+    """En series estacionarias persistentes, los bloques NO deben parecer informativos."""
+    from causal_pipeline.hypotheses import env_informative_p, prewhiten
+    false_inf = raw_inf = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        x = np.zeros(450)
+        for t in range(1, 450):
+            x[t] = 0.9 * x[t - 1] + rng.standard_normal()
+        env = np.repeat(["0", "1", "2"], 150)
+        raw_inf += env_informative_p(x, env) < 0.05
+        false_inf += env_informative_p(prewhiten(x, 3), env) < 0.05
+    assert false_inf <= 3 and raw_inf > false_inf

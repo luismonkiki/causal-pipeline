@@ -274,3 +274,16 @@ def test_cli_hypotheses_writes(tmp_path):
 def test_readme_honest():
     txt = (ROOT / "README.md").read_text()
     assert "no garantiza" in txt and "máximo es 3" in txt and "92" in txt
+
+
+def test_confirmation_insufficient_flag():
+    rng = np.random.default_rng(0)
+    n = 120
+    x = rng.standard_normal(n); w = rng.standard_normal(n)
+    y = 1.5 * x + 1.5 * w + rng.standard_normal(n)
+    r = generate_hypotheses(pd.DataFrame({"X": x, "W": w, "Y": y}), confirm_frac=0.2, **FAST)
+    h = r.hypotheses
+    assert len(h)
+    assert h["flags"].str.contains("confirmacion_insuficiente").all()
+    assert h.confirm_p.isna().all() and (h.evidence_level <= 1).all()
+    assert any("pocas observaciones" in w for w in r.warnings)
