@@ -180,9 +180,25 @@ def _pcmci_args(names: list[str], ctx: AlgoContext) -> dict:
     return args
 
 
+def fdr_prune_graph(graph: np.ndarray, p_matrix: np.ndarray, alpha: float) -> np.ndarray:
+    """Re-umbraliza un grafo de tigramite con los q-valores (p ajustados por FDR).
+
+    ``run_pcmciplus(fdr_method=...)`` solo ajusta ``p_matrix``; el grafo no cambia. Aquí se
+    eliminan las celdas con q > alpha conservando las marcas de las demás. En lag 0 el par
+    se elimina en ambos sentidos si cualquiera de las dos celdas supera alpha.
+    """
+    g = np.array(graph, copy=True)
+    P = np.asarray(p_matrix, dtype=float)
+    drop = P > alpha
+    drop[:, :, 0] = drop[:, :, 0] | drop[:, :, 0].T
+    g[drop] = ""
+    return g
+
+
 def run_pcmciplus(X: np.ndarray, names: list[str], ctx: AlgoContext) -> CausalGraph:
     res = _pcmci(X, names).run_pcmciplus(**_pcmci_args(names, ctx))
-    g = adapters.from_tigramite(res["graph"], names)
+    graph = fdr_prune_graph(res["graph"], res["p_matrix"], ctx.alpha) if ctx.fdr else res["graph"]
+    g = adapters.from_tigramite(graph, names)
     g.max_lag = ctx.tau_max
     g.meta["p_matrix"] = np.asarray(res["p_matrix"])
     g.meta["val_matrix"] = np.asarray(res["val_matrix"])
@@ -196,7 +212,10 @@ def bootstrap_pcmciplus(X: np.ndarray, names: list[str], ctx: AlgoContext,
         method="run_pcmciplus", method_args=_pcmci_args(names, ctx),
         boot_samples=n_bootstrap, boot_blocklength=block_length, seed=ctx.seed)
     graphs = []
-    for gb in np.asarray(out["boot_results"]["graph"]):
+    boot = out["boot_results"]
+    for b, gb in enumerate(np.asarray(boot["graph"])):
+        if ctx.fdr:
+            gb = fdr_prune_graph(gb, np.asarray(boot["p_matrix"])[b], ctx.alpha)
         g = adapters.from_tigramite(gb, names)
         g.max_lag = ctx.tau_max
         graphs.append(g)
