@@ -104,7 +104,7 @@ decimales, con lo que reescalar columnas no cambia la tabla. Esta invariancia es
 reemplazo en tabular; Bagged-PCMCI+ por bloques y bootstrap de residuos de VARLiNGAM en
 series), no una probabilidad de que la relación sea causal.
 
-### Esquema de `DiscoveryResult.edges` (versión 1.0)
+### Esquema de `DiscoveryResult.edges` (versión 1.1)
 
 Convención: arista `i → j` ⇔ `source = i`, `target = j`; `(i, j, lag)` = x_i(t−lag) → x_j(t).
 
@@ -122,7 +122,52 @@ Convención: arista `i → j` ⇔ `source = i`, `target = j`; `(i, j, lag)` = x_
 | `in_consensus` | `adjacency_freq ≥ min_stability` y compatible con el prior, o requerida |
 | `prior_status` | `""`, `required`, `forbidden`, `tier_violation` |
 | `flags` | `deterministic`, `unit_root_source`, `oriented_by_prior` |
+| `pag_mark` | marca del PAG de FCI (tabular) o LPCMCI (series, p ≤ 30) para el par, en el sentido `source→target`; `""` = no adyacente en el PAG; `n/a` = diagnóstico no ejecutado |
+| `posible_confusor` | `True` si `pag_mark` ∈ {`<->`, `o->`, `<-o`}: el diagnóstico **no puede descartar** un confusor oculto (no vota en el consenso) |
+| `half_agreement` | series: 1 − \|h₁ − h₂\|, con h_k la fracción de algoritmos que ven el par en la mitad k de la muestra (bajo ⇒ posible cambio de régimen) |
 | `llm_prior`, `novelty` | hook para puntuadores externos (`edge_scorers`); NaN por defecto |
+
+### Limitaciones y cómo leer la salida
+
+Resultados de una validación independiente con verdad conocida (`work/validation`,
+~200 corridas). **La estabilidad ordena bien las aristas, pero no es una probabilidad.**
+Fracción de aristas correctas según la franja de `adjacency_freq`:
+
+| Escenario | 0.5–0.6 | 0.6–0.7 | 0.7–0.8 | 0.8–0.9 | 0.9–1.0 |
+|---|---|---|---|---|---|
+| Tabular, supuestos cumplidos (lineal, sin ocultos) | 0.96 | 0.94 | 1.00 | 1.00 | 1.00 |
+| Tabular con no linealidad u ocultos | 0.56 | 0.54 | 0.75 | 0.72 | 0.90 |
+| Series sin violaciones | 0.45 | 0.73 | 0.78 | 1.00 | 1.00 |
+| Series difíciles (quiebres, agregación, latentes) | 0.32 | 0.35 | 0.43 | 0.55 | 0.78 |
+| Economía construida a mano | 0.07 | 0.10 | 0.24 | 0.57 | 0.88 |
+
+Recomendaciones:
+
+- **Tabular:** `min_stability=0.5` (por defecto) es adecuado; con ruido puro y p = 60 no
+  apareció ninguna arista falsa.
+- **Series:** filtre `adjacency_freq ≥ 0.8`. En los casos base, 146 de 146 aristas verdaderas
+  superaron ese umbral, y solo 1 de 13 en la franja 0.5–0.6 era correcta. Con muchas variables
+  (p ≳ 30) use además `fdr=True`, que poda las aristas de PCMCI+ con q-valor > `alpha`. Con
+  p = 60 y ruido independiente hubo 14–23 aristas falsas con los valores por defecto.
+  **Los valores por defecto no se cambiaron.**
+- **Confusores ocultos:** ningún algoritmo del consenso los distingue de un efecto. Mire
+  `posible_confusor`/`pag_mark` y los `warnings`. El diagnóstico (FCI) señala en torno a la
+  mitad de las aristas espurias por latentes, pero también señala una proporción parecida de
+  aristas verdaderas, porque con muestras finitas no puede descartar un confusor. Es una
+  alerta, no un detector.
+- **Estacionalidad:** con índice mensual o trimestral se avisa si hay picos en la
+  autocorrelación estacional; `deseasonalize=True` resta las medias por estación.
+- **Quiebres de régimen:** en series se compara la primera mitad de la muestra con la segunda
+  (`half_agreement`, aviso «posible cambio de régimen»). Ante el aviso, corra por subperiodos.
+- **Datos multiplicativos** (producción, precios, razones): use logaritmos; hay un aviso para
+  columnas positivas y muy asimétricas.
+- **Agregación temporal** (trimestral de un proceso mensual): el rezago no es fiable; solo el
+  grafo resumen (la dirección) lo es.
+- Revise siempre `res.warnings`, `res.failures` y `res.config["mode_reason"]`: los cambios
+  automáticos a modo series (índice de fechas) o a modo discreto (enteros con ≤ 10 niveles)
+  se avisan. Con p ≥ n el problema está sub-identificado y se avisa.
+- Las autodependencias X(t−1)→X(t) son filas de la tabla (`source == target`); excluya esas
+  filas si solo le interesan las relaciones cruzadas.
 
 ### CLI
 

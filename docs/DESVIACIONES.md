@@ -127,6 +127,33 @@ decimales (REV2-1) da SHD 23 y F1 0.53, igual que sin redondeo. En ambos casos, 
 el SHD es 11. Que el resultado cambie con perturbaciones de 1e-12 confirma la sensibilidad de
 BOSS a empates (sugerencia S1 del REVISOR).
 
+### Validación independiente (VAL-1..6): extensiones del contrato
+
+- **Esquema de la tabla 1.0 → 1.1.** Se añaden `pag_mark`, `posible_confusor` y
+  `half_agreement`, después de `flags`. Por eso `test_discover_tabular_schema` comprueba ahora
+  `schema_version == "1.1"`. Las columnas de §1.3 no cambian de significado.
+- **`fdr=True`** (R14) pasa a podar el grafo: se eliminan las celdas de PCMCI+ con q-valor BH
+  > `alpha`, en la corrida completa y en cada réplica. Antes solo cambiaba la columna
+  `p_value`, porque tigramite no re-umbraliza el grafo. En tabular no aplica y se avisa.
+- **Nuevos parámetros de `discover`** (no cambian ningún valor estadístico por defecto):
+  - `latent_check=True`: FCI en tabular (p ≤ 100) o LPCMCI en series (p ≤ 30), sin voto.
+  - `split_halves`: por defecto `True` en series. Repite las corridas completas en cada mitad.
+  - `deseasonalize=False` y `season_period`.
+  - Su coste añadido en series es de ~2 corridas completas por algoritmo, más LPCMCI.
+- **Determinismo:** solo se evalúa si n − p ≥ 10. Con p ≥ n se avisa de la sub-identificación.
+- **Diagnóstico de confusores (medido, 34 corridas tabulares con 15 % de ocultos, p de 10 a 60;
+  `/tmp/eval_latent.csv`):**
+
+  | Aristas del consenso | Total | Con `-->` | Señaladas | Señaladas entre las `-->` |
+  |---|---|---|---|---|
+  | Espurias por latente | 110 | 84 | 57 (52 %) | 47 de 84 (56 %) |
+  | Verdaderas | 596 | 454 | 285 (48 %) | 270 de 454 (59 %) |
+
+  La señal **no discrimina** entre espurias y verdaderas. FCI con muestras finitas marca `o->`
+  en la mayoría de las aristas verdaderas, lo que es correcto: no puede descartar el confusor.
+  Por eso se presenta como «no se puede descartar un confusor» y no como detección. En series
+  (LPCMCI, p = 5) la arista espuria del caso `hidden` salió `-->` y no quedó señalada.
+
 ## 3. Claves eliminadas de `configs/default.yaml` por no implementadas (R26b)
 
 - `estimand.horizon`, `estimand.target`, `estimand.population` (solo se mostraban).
