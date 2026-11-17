@@ -14,7 +14,7 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 
-from . import level_a, level_b
+from . import level_a, level_b, level_h
 from .level_a import CaseResult
 
 logger = logging.getLogger("causal_pipeline.benchmarks")
@@ -41,6 +41,9 @@ def run_cases(level: str, cases: Sequence[str] | None = None, seeds: int | None 
         registry.update({k: (v, level_a.DEFAULT_SEEDS.get(k, 5)) for k, v in level_a.CASES.items()})
     if level in ("B", "all"):
         registry.update({k: (v, level_b.DEFAULT_SEEDS.get(k, 1)) for k, v in level_b.CASES.items()})
+    if level in ("H", "all"):
+        level_h.EDGES.clear()
+        registry.update({k: (v, level_h.DEFAULT_SEEDS.get(k, 5)) for k, v in level_h.CASES.items()})
     if cases:
         unknown = set(cases) - set(registry)
         if unknown:
@@ -120,6 +123,13 @@ def write_report(df: pd.DataFrame, out_dir: Path) -> None:
             lines.append(f"| {r.case} | {r.seed} | {r.metric} | {r.value:.4g} | {r.comparator} "
                          f"{r.threshold:.4g} | {r.status} | {base} | {r.runtime_s} | "
                          f"{str(r.notes).replace('|', '/')} |")
+    pt = level_h.precision_table()
+    if "H" in set(df.level) and not pt.empty:
+        lines += ["", "## Nivel H: precisión por nivel de evidencia y escenario", "",
+                  "Precisión = fracción de aristas verdaderas (en series, con el rezago exacto).", "",
+                  "| Escenario | Nivel | Precisión | Aristas |", "|---|---|---|---|"]
+        for r in pt.itertuples(index=False):
+            lines.append(f"| {r.group} | {r.level} | {r.precision:.2f} | {r.n} |")
     lines += ["", "## Versiones", ""] + [f"- {k}: {v}" for k, v in _versions().items()]
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 

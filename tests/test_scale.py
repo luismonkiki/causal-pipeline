@@ -42,3 +42,29 @@ def test_timeseries_p50():
     c = r.edges[r.edges.in_consensus & (r.edges.lag == 1)]
     found = set(zip(c.source, c.target))
     assert len(true & found) / len(true) >= 0.6
+
+
+@pytest.mark.slow
+def test_hypotheses_p30_tabular():
+    from causal_pipeline import generate_hypotheses
+    d = generate_static_dgp(n=1000, p=30, seed=0, noise="laplace")
+    t0 = time.perf_counter()
+    r = generate_hypotheses(d.data, seed=0)
+    total = time.perf_counter() - t0
+    print("timings", r.timings)
+    assert total <= 240
+    assert r.timings["post"] <= 0.15 * r.timings["discover"]
+
+
+@pytest.mark.slow
+def test_hypotheses_ts_p15():
+    from causal_pipeline import generate_hypotheses
+    from causal_pipeline.benchmarks import hgen
+    links = hgen.stabilize(hgen.make_links(15, 3, 0), 15)
+    df = hgen.ts_frame(hgen.simulate_var(links, 15, 500, 0))
+    t0 = time.perf_counter()
+    r = generate_hypotheses(df, seed=0)
+    total = time.perf_counter() - t0
+    print("timings", r.timings)
+    assert total <= 360
+    assert r.timings["post"] <= 0.15 * r.timings["discover"]
