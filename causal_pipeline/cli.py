@@ -383,8 +383,53 @@ def discover_cmd(data_path, mode, out_dir, config_path, algorithms, n_bootstrap,
         click.echo(f"{a}: {m}")
 
 
+@main.command("hypotheses")
+@click.argument("data_path", type=click.Path(exists=True))
+@click.option("--mode", type=click.Choice(["auto", "tabular", "timeseries"]), default="auto")
+@click.option("--env", "env_col", type=str, default=None, help="Columna categórica de entornos")
+@click.option("--confirm-frac", type=float, default=0.5)
+@click.option("--confirm-method", type=click.Choice(["parcorr", "dml"]), default="parcorr")
+@click.option("--out", "out_dir", type=click.Path(), required=True)
+@click.option("--config", "config_path", type=click.Path(exists=True), default=None)
+@click.option("--n-bootstrap", type=int, default=None)
+@click.option("--n-placebo", type=int, default=99)
+@click.option("--date-col", type=str, default=None)
+@click.option("--seed", type=int, default=0)
+def hypotheses_cmd(data_path, mode, env_col, confirm_frac, confirm_method, out_dir, config_path,
+                   n_bootstrap, n_placebo, date_col, seed):
+    """Hipótesis causales rankeadas por nivel de evidencia (hypotheses.csv, self_loops.csv, result.json)."""
+    from .discovery.ensemble import discover_kwargs_from_config
+    from .hypotheses import generate_hypotheses
+
+    df = pd.read_csv(data_path)
+    if date_col:
+        df = df.set_index(pd.to_datetime(df.pop(date_col)))
+    eff_mode = mode if mode != "auto" else (
+        "timeseries" if isinstance(df.index, (pd.DatetimeIndex, pd.PeriodIndex)) else "tabular")
+    kw = discover_kwargs_from_config(load_config(config_path) if config_path else {}, eff_mode)
+    kw.pop("mode", None)
+    kw.pop("seed", None)
+    if n_bootstrap is not None:
+        kw["n_bootstrap"] = n_bootstrap
+    try:
+        res = generate_hypotheses(df, mode=eff_mode, environments=env_col or "auto",
+                                  confirm_frac=confirm_frac, confirm_method=confirm_method,
+                                  n_placebo=n_placebo, seed=seed, **kw)
+    except (ValueError, KeyError) as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(2)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    res.to_csv(out / "hypotheses.csv")
+    res.self_loops.to_csv(out / "self_loops.csv", index=False)
+    res.to_json(out / "result.json")
+    click.echo(res.summary())
+    for w in res.warnings:
+        click.echo(f"aviso: {w}")
+
+
 @main.command()
-@click.option("--level", type=click.Choice(["A", "B", "all"]), default="A")
+@click.option("--level", type=click.Choice(["A", "B", "H", "all"]), default="A")
 @click.option("--out", "out_dir", type=click.Path(), required=True)
 @click.option("--seeds", type=int, default=None, help="Número de semillas (por defecto, el del caso)")
 @click.option("--cases", type=str, default=None, help="Casos separados por coma (p. ej. A1,A13)")
