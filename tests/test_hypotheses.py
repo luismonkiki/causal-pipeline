@@ -274,6 +274,8 @@ def test_cli_hypotheses_writes(tmp_path):
 def test_readme_honest():
     txt = (ROOT / "README.md").read_text()
     assert "no garantiza" in txt and "máximo es 3" in txt and "92" in txt
+    assert "H4" in txt and "AUC 0.50" in txt
+    assert "nivel 4" in txt and "potencia" in txt and "T = 1000" in txt
 
 
 def test_confirmation_insufficient_flag():
@@ -287,3 +289,33 @@ def test_confirmation_insufficient_flag():
     assert h["flags"].str.contains("confirmacion_insuficiente").all()
     assert h.confirm_p.isna().all() and (h.evidence_level <= 1).all()
     assert any("pocas observaciones" in w for w in r.warnings)
+
+
+def test_C_rows_do_not_affect_D():
+    """REV5-3: alterar las filas de C no cambia nada del descubrimiento en D."""
+    df = _pair(600, seed=1)
+    a = generate_hypotheses(df, seed=2, **FAST)
+    C = a.split["C_index"]
+    df2 = df.copy()
+    rng = np.random.default_rng(9)
+    df2.loc[C] = rng.permutation(df2.loc[C].to_numpy())  # mezcla los valores entre filas de C
+    df2.loc[C, "Y"] = rng.standard_normal(len(C))        # y destruye Y en C
+    b = generate_hypotheses(df2, seed=2, **FAST)
+    assert a.split == b.split
+    drop = ["strength", "p_value", "q_value"]
+    pd.testing.assert_frame_equal(a.discovery.edges.drop(columns=drop), b.discovery.edges.drop(columns=drop))
+    pd.testing.assert_frame_equal(a.discovery.edges, b.discovery.edges)
+
+
+def test_D_rows_do_not_affect_confirmation():
+    """S1: con el mismo grafo de D (mismo Z), alterar D no cambia las estadísticas de C."""
+    df = _pair(1000, seed=3)
+    a = generate_hypotheses(df, seed=2, **FAST)
+    D = a.split["D_index"]
+    df2 = df.copy()
+    df2.loc[D] = df2.loc[D] * 1.0001 + 1e-4  # cambio mínimo: mismo grafo en D
+    b = generate_hypotheses(df2, seed=2, **FAST)
+    cols = ["source", "target", "lag"]
+    assert a.hypotheses[cols].equals(b.hypotheses[cols])
+    np.testing.assert_allclose(a.hypotheses.confirm_stat, b.hypotheses.confirm_stat, rtol=0, atol=1e-12)
+    assert a.config["placebo_null"] == "permutacion"

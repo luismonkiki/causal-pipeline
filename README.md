@@ -232,6 +232,22 @@ y `confirmacion_insuficiente` → 1; `no_invariante` → 2. Penalizaciones de �
   prueba base, al placebo de adelanto y al desfase circular en el **92 %** de los casos. Solo
   la invarianza con entornos que perturben al latente, o medir la variable, puede resolverla
   (banco H5/H6).
+- **En datos tabulares, el nivel de evidencia NO distingue la confusión oculta.** Cuando dos
+  variables se mueven juntas porque las causa una tercera que no está en los datos, el
+  pipeline puede presentarlas como una relación causal. En el banco (caso H4, tabular sin
+  entornos), solo el 13 % de esas asociaciones falsas quedó en nivel ≤ 1, y el nivel no las
+  separa de las relaciones verdaderas (AUC 0.50, igual que tirar una moneda).
+- **Una relación falsa creada por una variable oculta puede llegar incluso al nivel 4**, aun
+  con entornos válidos e informativos, si la muestra es pequeña: la prueba de invarianza
+  tiene poca potencia. En el banco (H6), con T = 500 la invarianza detectó la relación falsa en
+  3 de 5 casos, y en uno de ellos llegó al nivel 4. Con T = 1000 la detectó en 5 de 5 (H6b).
+- **Regla práctica:** lea el nivel 4 como «sobrevivió a todas las pruebas disponibles», no
+  como «es causal». Con T < 1000 la invarianza detecta cambios grandes, no sutiles.
+- **Qué ayuda contra la confusión oculta:**
+  - medir más variables, para que la posible causa común entre en los datos;
+  - dar entornos distintos y exógenos (regiones, periodos de política, experimentos) que
+    cambien cómo se comportan las variables;
+  - usar más datos, porque la prueba de invarianza gana potencia con el tamaño de la muestra.
 - El nivel 2 no garantiza que no haya un confusor: la replicación también reproduce
   asociaciones espurias.
 - El nivel 3 no garantiza la ausencia de retroalimentación lenta ni de confusores lentos.

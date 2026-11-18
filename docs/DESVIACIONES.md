@@ -234,6 +234,27 @@ BOSS a empates (sugerencia S1 del REVISOR).
   - El nivel H usa `n_bootstrap=20` para caber en 30 min.
   - H10 junta 8 celdas tabulares del validador (no el factorial completo).
   - La monotonía de H10 se evalúa por escenario.
+- **R48 H4/H6: decisión del REVISOR (review_05 §2).** Son límites del método, no defectos.
+  - **H4.** Los pisos originales (i) ≥ 0.50 y (iii) AUC ≥ 0.65 quedan como filas de **límite
+    conocido**: son visibles en `report.md` («Límites conocidos») y no bloquean. El piso
+    (ii) ≥ 0.70 sigue siendo P0. Guardianes P0 de no-empeoramiento: (i) ≥ 0.05,
+    (ii) ≥ 0.65 y AUC ≥ 0.40. Medido: 0.13, 0.71 y 0.50.
+  - **Contrafactual del revisor con `lingam.RCD`:** marca como confundidos el 59 % de los pares
+    latentes frente al 33 % de las verdaderas (lift ≈ 1.8). Usarlo como tope bajaría (ii) por
+    debajo de 0.70, así que queda como propuesta P2.
+  - **H6.** El piso de 4/5 queda como límite conocido. Guardián P0 ≥ 3/5 (medido 3/5).
+
+    | Configuración | Resultado |
+    |---|---|
+    | `confirm_frac` 0.7, quiebre en T/2 | 3/5 |
+    | `confirm_frac` 0.5, quiebre en 0.75·T | 3/5 (así que 0.7 no es ad hoc) |
+    | **T = 1000** | **5/5** → caso positivo **H6b** (P0, ≥ 4/5) |
+
+    La prueba focal (solo entorno × fuente) sube la potencia (de 3/8 a 5/8), pero rompe el
+    tamaño: 5 de 40 verdaderas de H8 salen `no_invariante` y el tamaño pasa del 4 % al 8 %.
+    Por eso se descartó y se mantiene la prueba completa, que es conservadora.
+  - **Hallazgo.** En H6, semilla 2, la espuria llegó al **nivel 4** con bloques informativos
+    (p = 0.008) por falta de potencia. Está documentado en el README.
 - **Pisos de R48 que NO se cumplen (no se bajó ninguno):**
   - **H4 (confusor oculto tabular):**
     - (i) pares latentes con nivel ≤ 1: 0.13, piso 0.50;

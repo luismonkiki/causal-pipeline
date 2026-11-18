@@ -589,7 +589,9 @@ def generate_hypotheses(
     cfg = {"mode": mode, "confirm_frac": confirm_frac, "confirm_method": confirm_method,
            "q_level": q_level, "n_placebo": n_placebo, "lead_horizons": leads, "seed": seed,
            "season_period": period, "tau_max": tau_max, "aggregated": agg_possible,
-           "min_stability": res.config.get("min_stability"), "environments": env_info["kind"]}
+           "min_stability": res.config.get("min_stability"), "environments": env_info["kind"],
+           "placebo_null": ("permutacion" if mode == "tabular" else
+                            "ciclos" if period and period > 1 and T_C // period >= 5 else "desfase")}
     if mode == "timeseries" and (res.config.get("min_stability") or 0.5) < 0.8:
         warns.append("En series se recomienda min_stability=0.8 para el nivel 1 (validación: la franja "
                      "0.5–0.6 acierta < 50 %)")
