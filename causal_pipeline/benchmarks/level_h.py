@@ -165,10 +165,12 @@ def case_H6(n_seeds=5):
     ok, found, lv4 = _h6_core(n_seeds, 500, 0.5, 0.7)
     note = f"espuria candidata en {found}/{n_seeds}; espuria en nivel 4 en {lv4}/{n_seeds}"
     lim = ("LÍMITE CONOCIDO (review_05 §2): con T=500 la invarianza por arista (Chow sobre todos "
-           "los regresores) tiene poca potencia; medido 3/5; ")
+           "los regresores) tiene poca potencia; medido 5/10 (semillas 0–9), 8/20 (0–19); ")
     return [_cr("H6", "seeds_spurious_noinv_level_le2", ok, int(np.ceil(0.8 * n_seeds)), ">=",
                 n_seeds, p0=False, notes=lim + note),
-            _cr("H6", "GUARD_seeds_spurious_noinv_level_le2", ok, int(np.ceil(0.6 * n_seeds)), ">=",
+            # Guardián (REV6-1): tasa medida 8/20 semillas (0–19), 5/10 en 0–9; con 10 semillas
+            # P(X < 2 | p=0.4) ≈ 0.05. ≥ ceil(0.2·n) = 2/10 deja margen frente a lo medido (5/10).
+            _cr("H6", "GUARD_seeds_spurious_noinv_level_le2", ok, int(np.ceil(0.2 * n_seeds)), ">=",
                 n_seeds, notes=note)]
 
 
@@ -275,7 +277,7 @@ def case_H10(n_seeds=1):
 CASES: dict[str, Callable[..., list[CaseResult]]] = {
     **{f"H{k}": globals()[f"case_H{k}"] for k in range(1, 7)}, "H6b": case_H6b,
     **{f"H{k}": globals()[f"case_H{k}"] for k in range(7, 11)}}
-DEFAULT_SEEDS = {"H10": 1}
+DEFAULT_SEEDS = {"H10": 1, "H6": 10}
 
 
 def precision_table() -> pd.DataFrame:

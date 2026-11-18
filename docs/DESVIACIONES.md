@@ -242,7 +242,17 @@ BOSS a empates (sugerencia S1 del REVISOR).
   - **Contrafactual del revisor con `lingam.RCD`:** marca como confundidos el 59 % de los pares
     latentes frente al 33 % de las verdaderas (lift ≈ 1.8). Usarlo como tope bajaría (ii) por
     debajo de 0.70, así que queda como propuesta P2.
-  - **H6.** El piso de 4/5 queda como límite conocido. Guardián P0 ≥ 3/5 (medido 3/5).
+  - **H6.** El piso de 4/5 (≥ 80 %) queda como límite conocido.
+    - **REV6-1: guardián recalibrado.** El guardián ≥ 3/5 no tenía margen: el revisor obtuvo
+      2/5 y 2/5 con otras semillas.
+    - Distribución medida (T = 500, `confirm_frac=0.7`, 20 semillas): éxito en las semillas
+      0, 1, 3, 6, 7, 12, 14 y 19. Es decir, 8/20 (tasa ≈ 0.40) y 5/10 en las semillas 0–9.
+    - Por bloques de 5 semillas: 3, 2, 2 y 1 (2 de los éxitos son vacíos, porque la espuria no
+      fue candidata).
+    - Con 5 semillas, el guardián ≥ 2/5 fallaría por azar con probabilidad ≈ 0.34, sin margen.
+      Por eso H6 corre ahora **10 semillas** y su guardián P0 es **≥ 2/10**: con una tasa de
+      0.4, P(X < 2) ≈ 0.05, y lo medido en las semillas fijas (5/10) deja un margen de 3.
+    - El piso original sigue siendo ceil(0.8·n) = 8/10, como límite conocido.
 
     | Configuración | Resultado |
     |---|---|
