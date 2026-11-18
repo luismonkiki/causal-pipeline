@@ -232,6 +232,7 @@ def discover(
     split_halves: bool | None = None,
     deseasonalize: bool = False,
     season_period: int | None = None,
+    lag_budget_T: int | None = None,
 ) -> DiscoveryResult:
     """
     Descubrimiento causal por ensamble con remuestreo.
@@ -246,6 +247,9 @@ def discover(
     voto y rellena ``pag_mark``/``confusor_check``. ``split_halves`` (por defecto en series):
     repite las corridas completas en cada mitad y rellena ``half_agreement``.
     ``deseasonalize``: resta medias estacionales (``season_period`` o la frecuencia del índice).
+    ``lag_budget_T`` (series): longitud con la que se evalúa la regla p·tau_max ≤ ratio·T; por
+    defecto la de ``data``. ``generate_hypotheses`` pasa el T total para que la división D/C no
+    reduzca ``tau_max`` (F13).
     """
     t_start = time.perf_counter()
     budget = budget or Budget()
@@ -324,7 +328,8 @@ def discover(
 
     # 3. Series: estacionariedad, transformación y rezagos
     unit_root_left: list[str] = []
-    eff_tau = 0
+    eff_tau = tau0 = 0
+    T_budget = None
     if mode == "timeseries":
         st = diag.stationarity(df)
         diagnostics["stationarity"] = st
@@ -362,14 +367,20 @@ def discover(
         elif deseasonalize:
             raise ValueError("deseasonalize=True requiere season_period o un índice mensual/trimestral")
         T = len(df)
+        T_budget = T if lag_budget_T is None else int(lag_budget_T)
+        if T_budget < 1:
+            raise ValueError("lag_budget_T debe ser ≥ 1")
         tau0 = eff_tau = budget.tau_max_default if tau_max is None else int(tau_max)
         if eff_tau < 1:
             raise ValueError("tau_max debe ser ≥ 1 en series")
-        while p * eff_tau > budget.max_lag_param_ratio * T and eff_tau > 1:
+        while p * eff_tau > budget.max_lag_param_ratio * T_budget and eff_tau > 1:
             eff_tau -= 1
         if eff_tau < tau0:
-            warns.append(f"tau_max reducido de {tau0} a {eff_tau} por presupuesto "
-                         f"(regla p·tau_max ≤ {budget.max_lag_param_ratio}·T, p={p}, T={T})")
+            origin = "pedido" if tau_max is not None else "por defecto"
+            warns.append(f"tau_max reducido de {tau0} ({origin}) a {eff_tau} (aplicado) por presupuesto "
+                         f"(regla p·tau_max ≤ {budget.max_lag_param_ratio}·T, p={p}, T={T_budget}): "
+                         f"las relaciones con rezago > {eff_tau} NO pueden detectarse. Reduzca el número "
+                         "de series o relaje Budget(max_lag_param_ratio=...)")
     elif transform != "none":
         warns.append("transform solo aplica a series; se ignora en modo tabular")
 
@@ -594,6 +605,7 @@ def discover(
     config = {
         "mode": mode, "mode_reason": mode_reason, "discrete": discrete, "algorithms": requested, "algorithms_run": list(runs),
         "alpha": alpha, "tau_max": eff_tau if mode == "timeseries" else 0,
+        "tau_max_requested": tau0 if mode == "timeseries" else 0, "lag_budget_T": T_budget,
         "n_bootstrap": eff_boot, "n_bootstrap_effective": n_boot_eff,
         "subsample_frac": subsample_frac, "block_length": bl if mode == "timeseries" else None,
         "min_stability": min_stability, "report_min_freq": report_min_freq,

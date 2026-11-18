@@ -427,11 +427,19 @@ def generate_hypotheses(
     D = data.iloc[d_pos]
 
     t0 = time.perf_counter()
+    if mode == "timeseries":
+        # F13: la regla de rezagos usa el T total, no el de D; si no, confirm_frac=0.5 bastaba
+        # para bajar tau_max (a 1 con p=32, T=360) y volver imposibles los rezagos ≥ 2.
+        discover_kwargs.setdefault("lag_budget_T", n)
     res = _api.discover(D, mode=mode, seed=seed, **discover_kwargs)
     t_disc = time.perf_counter() - t0
     t1 = time.perf_counter()
 
     tau_max = int(res.config.get("tau_max") or 0)
+    tau_req = int(res.config.get("tau_max_requested") or 0)
+    if mode == "timeseries" and tau_max < tau_req:
+        warns.append(f"tau_max aplicado = {tau_max} < pedido = {tau_req} (presupuesto de rezagos): "
+                     f"ninguna hipótesis puede tener rezago > {tau_max}")
     if mode == "timeseries":
         gap = tau_max + int(res.config.get("block_length") or 0)
         c_pos = np.arange(len(d_pos) + gap, n)
@@ -588,7 +596,8 @@ def generate_hypotheses(
     timings = {"discover": t_disc, "post": t_post, "total": time.perf_counter() - t_all}
     cfg = {"mode": mode, "confirm_frac": confirm_frac, "confirm_method": confirm_method,
            "q_level": q_level, "n_placebo": n_placebo, "lead_horizons": leads, "seed": seed,
-           "season_period": period, "tau_max": tau_max, "aggregated": agg_possible,
+           "season_period": period, "tau_max": tau_max, "tau_max_requested": tau_req,
+           "lag_budget_T": res.config.get("lag_budget_T"), "aggregated": agg_possible,
            "min_stability": res.config.get("min_stability"), "environments": env_info["kind"],
            "placebo_null": ("permutacion" if mode == "tabular" else
                             "ciclos" if period and period > 1 and T_C // period >= 5 else "desfase")}
