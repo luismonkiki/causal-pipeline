@@ -113,6 +113,15 @@ def write_report(df: pd.DataFrame, out_dir: Path) -> None:
         for r in bad.itertuples(index=False):
             lines.append(f"| {r.case} | {r.metric} | {r.value:.4g} | {r.comparator} {r.threshold:.4g} | "
                          f"{r.status} | {'sí' if r.p0 else 'no'} | {str(r.notes).replace('|', '/')} |")
+    lim = df[df.notes.astype(str).str.contains("LÍMITE CONOCIDO")]
+    if not lim.empty:
+        lines += ["", "## Límites conocidos del método", "",
+                  "Pisos originales que no se alcanzan por un límite del método (decisión del REVISOR); "
+                  "no bloquean `--strict`, pero sí sus guardianes de no-empeoramiento (filas GUARD_).", "",
+                  "| Caso | Métrica | Valor | Piso original | Estado |", "|---|---|---|---|---|"]
+        for r in lim.itertuples(index=False):
+            lines.append(f"| {r.case} | {r.metric} | {r.value:.4g} | {r.comparator} {r.threshold:.4g} | "
+                         f"{r.status} (límite conocido) |")
     for lvl in sorted(df.level.unique()):
         sub = df[df.level == lvl]
         lines += ["", f"## Nivel {lvl}", "",

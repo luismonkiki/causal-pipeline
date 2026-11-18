@@ -130,10 +130,11 @@ def gen_tabular(n, p, noise, frac_nonlin, frac_hidden, seed, edges_per_node=1.0)
     return pd.DataFrame(X, columns=[f"X{i}" for i in range(p)]), W, lat_pairs, {"n_latent": k}
 
 
-def var_hidden(seed, p=5, T=500, latent_var_change=None):
+def var_hidden(seed, p=5, T=500, latent_var_change=None, change_at=0.5):
     """Caso ``hidden``: L(t−1)→Xa, L(t−2)→Xb, L AR(0.5). Espuria esperada Xa(t−1)→Xb.
 
-    ``latent_var_change``: factor de la desviación típica del ruido de L en la segunda mitad.
+    ``latent_var_change``: factor de la desviación típica del ruido de L a partir de la
+    fracción ``change_at`` de la muestra (por defecto, la segunda mitad).
     """
     links = stabilize(make_links(p, 3, seed), p, 0.95)
     pairs = {(i, j) for (i, j, _) in links if i != j}
@@ -147,7 +148,7 @@ def var_hidden(seed, p=5, T=500, latent_var_change=None):
     scale = None
     if latent_var_change:
         scale = np.ones((T, p + 1))
-        scale[T // 2:, p] = latent_var_change
+        scale[int(change_at * T):, p] = latent_var_change
     X = simulate_var(sim, p + 1, T, seed, noise="t5", noise_scale=scale)[:, :p]
     return ts_frame(X), links, (a, b)
 
