@@ -46,9 +46,17 @@ HYP_COLUMNS = [
 CAPS = {"deterministic": 0, "prior_violation": 0, "bidireccional_pag": 1, "no_invariante": 2,
         "confirmacion_insuficiente": 1}
 # Penalizaciones (−1 cada una, después de los topes)
-PENALTIES = ("posible_confusor", "desacuerdo_mitades", "estacionalidad_comun", "entornos_estimados")
-# Solo documentan (no restan)
-INFO_FLAGS = ("retroalimentacion_o_confusor", "agregacion_temporal_posible", "icp_rechaza_todo")
+PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
+# Solo documentan (no restan). VALF-2: ``desacuerdo_mitades`` (half_agreement < 0.5) pasó de
+# penalización a información: en los escenarios de series del validador marcó al 20 % de las
+# hipótesis correctas (44 % en el caso realista p=32) frente al 41 % de las incorrectas (61 %);
+# la variante con prueba de heterogeneidad entre mitades no discriminó (2 % frente a 2 %).
+# Detalle en docs/DESVIACIONES.md.
+# REV7-3: con el diagnóstico LPCMCI LOCAL (series con p > max_vars_full), ``no_descartado`` se
+# marca como ``posible_confusor_local`` y solo informa: en el caso realista p=32 cayó en 15/39
+# correctas frente a 11/23 incorrectas (no discrimina, mismo criterio que VALF-2).
+INFO_FLAGS = ("retroalimentacion_o_confusor", "agregacion_temporal_posible", "icp_rechaza_todo",
+              "desacuerdo_mitades", "posible_confusor_local")
 MIN_OBS_PER_PARAM = 10
 
 
@@ -484,6 +492,7 @@ def generate_hypotheses(
     cand = cons[cons.source != cons.target].reset_index(drop=True)
     parents = _parents_from_consensus(E, idx)
     period = None
+    latent_local = (res.diagnostics.get("latent_check") or {}).get("method") == "lpcmci_local"
     seas = res.diagnostics.get("seasonality") or {}
     if seas.get("period"):
         period = int(seas["period"])
@@ -572,9 +581,9 @@ def generate_hypotheses(
         if status == "no_invariante":
             flags.append("no_invariante")
         if r.confusor_check == "no_descartado":
-            flags.append("posible_confusor")
+            flags.append("posible_confusor_local" if latent_local else "posible_confusor")
         if pd.notna(r.half_agreement) and r.half_agreement < 0.5:
-            flags.append("desacuerdo_mitades")
+            flags.append("desacuerdo_mitades")  # VALF-2: solo información (INFO_FLAGS)
         if r.source in seasonal_vars and r.target in seasonal_vars and \
                 not res.config.get("deseasonalize"):
             flags.append("estacionalidad_comun")
@@ -717,6 +726,12 @@ def _text(r, mode: str) -> str:
         adv.append("posible agregación temporal: el rezago no es fiable")
     if "retroalimentacion_o_confusor" in fl:
         adv.append("el adelanto de la fuente también predice: retroalimentación o confusor lento")
+    if "posible_confusor_local" in fl:
+        adv.append("el diagnóstico local de LPCMCI no descarta un confusor (informativo, no resta "
+                   "nivel; con muchas series no discrimina)")
+    if "desacuerdo_mitades" in fl:
+        adv.append("las dos mitades de D discrepan (posible cambio de régimen o poca potencia; "
+                   "informativo, no resta nivel)")
     return (f"{r['source']}{lag} → {r['target']}: +1 d.t. en {r['source']} se asocia a {eff_s} d.t. "
             f"en {r['target']} en datos no usados para descubrirla. Nivel {int(r['evidence_level'])} "
             f"({r['evidence_label']}): {reasons}. Advertencias: {'; '.join(adv)}.")

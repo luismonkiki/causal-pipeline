@@ -285,6 +285,42 @@ BOSS a empates (sugerencia S1 del REVISOR).
   H5. El nivel de evidencia no lo resuelve sin entornos que perturben al latente o sin medir
   la variable.
 
+### VALF (iteración 7): respuesta al informe de validación final
+
+- **VALF-1 (F13).** `generate_hypotheses` aplica el presupuesto de rezagos con el T total
+  (`lag_budget_T`), no con el de D. Si `tau_max` pedido se reduce, se avisa con el valor pedido
+  y el aplicado.
+- **VALF-2 (F14). `desacuerdo_mitades` pasa de penalización a información.** Medido sobre los
+  escenarios de series del validador (`iter/val7/mitades_wip.csv`,
+  `iter/val7/tools/analiza_mitades.py`), con `half_agreement < 0.5`:
+
+  | Grupo | Correctas marcadas | Incorrectas marcadas |
+  |---|---|---|
+  | Todos sin quiebre | 21/107 (20 %) | 20/49 (41 %) |
+  | Caso realista p = 32 (R_*) | 17/39 (44 %) | 14/23 (61 %) |
+  | Escenarios del validador 10 (S_base, S_ocultos, E_*) | 4/68 (6 %) | 6/26 (23 %) |
+
+  Restar un nivel castigaba a una de cada cinco hipótesis correctas (casi la mitad en el caso
+  realista) por poca potencia en una mitad. La variante que exigía además una prueba de
+  heterogeneidad entre mitades (`half_het_p < 0.05`) no discrimina: 2/107 (2 %) frente a 1/49
+  (2 %), y no se incorporó. La bandera se conserva en `flags` y en el texto («informativo, no
+  resta nivel»).
+- **VALF-3 (F15). LPCMCI local con p > `max_vars_full` en series.** Antes el diagnóstico se
+  omitía y todas las aristas quedaban `no_evaluado`. Ahora se corre LPCMCI solo sobre las
+  variables con aristas en el consenso (una corrida si son ≤ `max_vars_full`; si no, una por
+  vecindario de cada arista: {s, t} y sus adyacentes de mayor `adjacency_freq`). Limitación
+  declarada en el aviso: las variables excluidas no cuentan como posibles confusores. Coste
+  medido por el revisor: 21 s con p = 40.
+- **REV7-3. `no_descartado` del LPCMCI local solo informa.** VALF-3 activaba, sin declararlo, la
+  penalización `posible_confusor` con p > 30. En el caso realista (R_*) marcaba 15/39 correctas
+  frente a 11/23 incorrectas, peor que `desacuerdo_mitades`. Decisión del gerente (opción (b) del
+  revisor): en modo `lpcmci_local` la bandera es `posible_confusor_local`, informativa. Con el
+  diagnóstico completo (p ≤ 30) la penalización no cambia. `x-x` cuenta como `no_descartado`.
+- **F1b (`descartado` engañoso en series): solo documentación.** El README ya no da la cifra
+  0/66 y reporta las tasas del validador final (tabular 5/112; series 3 de 4). `descartado` no
+  sube el nivel de evidencia (con el diagnóstico completo solo `no_descartado` resta; con el diagnóstico local ninguna marca resta, REV7-3), así que el riesgo es de lectura. La
+  corrección de fondo es el eje C del rediseño (iteración 8), que sustituye a `confusor_check`.
+
 ## 3. Claves eliminadas de `configs/default.yaml` por no implementadas (R26b)
 
 - `estimand.horizon`, `estimand.target`, `estimand.population` (solo se mostraban).

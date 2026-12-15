@@ -550,6 +550,23 @@ def discover(
         except Exception as exc:  # anotado
             warns.append(f"Diagnóstico de confusores ocultos falló: {type(exc).__name__}: {exc}")
         timings["latent_check"] = time.perf_counter() - t0
+    elif latent_check and len(edges) and mode == "timeseries":
+        # VALF-3: con p > límite, LPCMCI LOCAL solo para las aristas candidatas (consenso)
+        t0 = time.perf_counter()
+        try:
+            marks, info = checks.local_latent_marks(edges, X, names, alpha, eff_tau, latent_limit)
+            edges["pag_mark"] = marks
+            edges["confusor_check"] = [checks.confusor_check(m) for m in marks]
+            diagnostics["latent_check"] = info
+            warns.append(
+                f"Diagnóstico de confusores LOCAL (p={p} > {latent_limit}): LPCMCI solo sobre las "
+                f"{info['n_active']} variables con aristas en el consenso"
+                + (" (por vecindario de cada arista)" if info.get("scope") == "vecindario_por_arista"
+                   else "") + "; las aristas fuera del consenso quedan no_evaluado y las variables "
+                "excluidas no se consideran como posibles confusores")
+        except Exception as exc:  # anotado
+            warns.append(f"Diagnóstico de confusores ocultos (local) falló: {type(exc).__name__}: {exc}")
+        timings["latent_check"] = time.perf_counter() - t0
     elif latent_check and len(edges):
         diagnostics["latent_check"] = {"method": None,
                                        "reason": f"p={p} > límite {latent_limit} del diagnóstico"}
@@ -564,7 +581,7 @@ def discover(
                "ausencia de bandera NO descarta confusores. ")
         if meth:
             msg += (f"{meth.upper()} descarta un confusor en {k_desc} aristas del consenso (cola, "
-                    f"bajo sus supuestos{'; poco fiable en series' if meth == 'lpcmci' else ''}) e "
+                    f"bajo sus supuestos{'; poco fiable en series' if meth.startswith('lpcmci') else ''}) e "
                     f"indica '<->' en {m_ind}; el resto queda no_descartado o no_evaluado "
                     "(columna confusor_check)")
         else:

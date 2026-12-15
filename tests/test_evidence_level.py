@@ -27,11 +27,11 @@ BASE4 = dict(stable=True, replicated=True, shift_ok=True, lead_fail=False,
     ({}, ["no_invariante"], 2),
     ({}, ["confirmacion_insuficiente"], 1),
     ({}, ["posible_confusor"], 3),
-    ({}, ["posible_confusor", "desacuerdo_mitades"], 2),
+    ({}, ["posible_confusor", "desacuerdo_mitades"], 3),  # VALF-2: desacuerdo solo informa
     ({}, ["no_invariante", "posible_confusor"], 1),
     ({}, ["bidireccional_pag", "estacionalidad_comun", "entornos_estimados"], 0),
     ({}, ["retroalimentacion_o_confusor", "agregacion_temporal_posible"], 4),
-    (dict(invariance_status="sin_entornos"), ["desacuerdo_mitades"], 2),
+    (dict(invariance_status="sin_entornos"), ["desacuerdo_mitades"], 3),
 ])
 def test_ladder_table(kw, flags, expected):
     lvl, why = evidence_level(**{**BASE4, **kw}, flags=flags)

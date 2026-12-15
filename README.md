@@ -123,9 +123,9 @@ Convención: arista `i → j` ⇔ `source = i`, `target = j`; `(i, j, lag)` = x_
 | `in_consensus` | `adjacency_freq ≥ min_stability` y compatible con el prior, o requerida |
 | `prior_status` | `""`, `required`, `forbidden`, `tier_violation` |
 | `flags` | `deterministic`, `unit_root_source`, `oriented_by_prior` |
-| `pag_mark` | marca del PAG de FCI (tabular) o LPCMCI (series, p ≤ 30) para el par, en el sentido `source→target`; `""` = no adyacente en el PAG; `n/a` = diagnóstico no ejecutado |
+| `pag_mark` | marca del PAG de FCI (tabular) o LPCMCI (series; con p > 30, LPCMCI local sobre las aristas del consenso) para el par, en el sentido `source→target`; `""` = no adyacente en el PAG; `n/a` = diagnóstico no ejecutado |
 | `confusor_check` | `descartado` (FCI/LPCMCI pone cola: `-->`/`<--`), `indicado` (`<->`), `no_descartado` (`o->`, `<-o`, `o-o`…) o `no_evaluado` (par no adyacente en el PAG o diagnóstico no ejecutado). **La ausencia de bandera no descarta confusores** |
-| `half_agreement` | series: 1 − \|h₁ − h₂\|, con h_k la fracción de algoritmos que ven el par en la mitad k de la muestra (bajo ⇒ posible cambio de régimen) |
+| `half_agreement` | series: 1 − \|h₁ − h₂\|, con h_k la fracción de algoritmos que ven el par en la mitad k de la muestra (bajo ⇒ posible cambio de régimen, o solo poca potencia en una mitad) |
 | `llm_prior`, `novelty` | hook para puntuadores externos (`edge_scorers`); NaN por defecto |
 
 ### Limitaciones y cómo leer la salida
@@ -147,24 +147,35 @@ Recomendaciones:
 - **Tabular:** `min_stability=0.5` (por defecto) es adecuado; con ruido puro y p = 60 no
   apareció ninguna arista falsa.
 - **Series:** filtre `adjacency_freq ≥ 0.8`. En los casos base, 146 de 146 aristas verdaderas
-  superaron ese umbral, y solo 1 de 13 en la franja 0.5–0.6 era correcta. Con muchas variables
-  (p ≳ 30) use además `fdr=True`, que poda las aristas de PCMCI+ con q-valor > `alpha`. Con
-  p = 60 y ruido independiente hubo 14–23 aristas falsas con los valores por defecto.
-  **Los valores por defecto no se cambiaron.**
+  superaron ese umbral, y solo 1 de 13 en la franja 0.5–0.6 era correcta.
+- **Series con muchas variables (p ≳ 30): use `fdr=True`**, que poda las aristas de PCMCI+ con
+  q-valor BH > `alpha`. Medido por el validador final con 60 series AR(1) independientes
+  (T = 500): **16 aristas falsas en el consenso con los valores por defecto y 1 con
+  `fdr=True`** (la que queda tiene estabilidad 0.50); con un VAR desfasado, 23 con los valores
+  por defecto. **Los valores por defecto no se cambiaron** (`fdr=False`).
 - **Confusores ocultos:** el consenso asume suficiencia causal; ningún algoritmo del consenso
   distingue un confusor de un efecto. `confusor_check` resume el diagnóstico FCI (tabular) o
-  LPCMCI (series). Tasas medidas por el revisor (review_04, 16 corridas tabulares con 15 % de
-  latentes; 6 en series):
+  LPCMCI (series). **`descartado` NO es una garantía** de que no haya confusor: solo dice que
+  FCI/LPCMCI puso una cola en esa arista bajo sus supuestos (fidelidad, sin sesgo de
+  selección, tests correctos), y esos supuestos fallan con frecuencia. Tasas medidas por el
+  validador final (30 corridas tabulares con latentes; series con latente rezagado):
 
-  | Clase de arista (tabular) | n | `descartado` (cola FCI) | `indicado` (`<->`) | `no_evaluado` (`""`) |
-  |---|---|---|---|---|
-  | Espuria por latente | 66 | **0/66** | 23 % | 24/66 |
-  | Verdadera | 267 | 47/267 (18 %) | 16 % | 54/267 |
+  | Clase de arista | n | `descartado` | `indicado` (`<->`) | `no_descartado` | `no_evaluado` |
+  |---|---|---|---|---|---|
+  | Tabular, espuria por latente | 112 | **5/112 (4 %)** | 27 % | 40 % | 29 % |
+  | Tabular, verdadera | 548 | 98/548 (18 %) | 15 % | 55 % | 11 % |
+  | Series, espuria por latente con rezago | 4 corridas | **3 de 4** | — | — | — |
 
-  `descartado` es la única señal fuerte en tabular, y solo bajo los supuestos de FCI
-  (fidelidad, sin sesgo de selección, tests correctos). En series **no es fiable**: LPCMCI marcó
-  `-->` en 4 de 12 espurias. `indicado` y `no_descartado` apenas discriminan. Que no haya
-  bandera **no** significa que no haya confusor.
+  En tabular, `descartado` es raro en las espurias por latente, pero **no imposible** (≈ 4 %; en
+  hipótesis, 2 de 14 pares latentes con `descartado` llegaron al nivel 3). En series **no confíe
+  en `descartado`**: la espuria de un latente con rezago lo recibió en 3 de 4 corridas.
+  `indicado` y `no_descartado` apenas discriminan. Que no haya bandera **no** significa que no
+  haya confusor. Con p > 30 en series, LPCMCI se corre de forma **local** (solo sobre las
+  variables con aristas en el consenso, o por vecindario de cada arista) y se avisa; las
+  variables excluidas no cuentan como posibles confusores. En ese modo `no_descartado` (incluida
+  la marca `x-x`) solo informa (`posible_confusor_local`): en el caso realista con p = 32
+  apareció en 15/39 hipótesis correctas frente a 11/23 incorrectas. Los autorrezagos
+  (`source == target`) quedan `no_evaluado`.
 - **Estacionalidad:** con índice mensual o trimestral se avisa si hay picos en la
   autocorrelación estacional; `deseasonalize=True` resta las medias por estación.
 - **Quiebres de régimen:** en series se compara la primera mitad de la muestra con la segunda
@@ -219,8 +230,10 @@ Procedimiento:
 
 Topes: `deterministic` y `prior_violation` → 0; `bidireccional_pag` (`confusor_check == "indicado"`)
 y `confirmacion_insuficiente` → 1; `no_invariante` → 2. Penalizaciones de −1:
-`posible_confusor` (`confusor_check == "no_descartado"`), `desacuerdo_mitades`,
-`estacionalidad_comun` y `entornos_estimados`.
+`posible_confusor` (`confusor_check == "no_descartado"`, solo con el diagnóstico completo),
+`estacionalidad_comun` y `entornos_estimados`. Solo informan, sin restar: `desacuerdo_mitades`
+(VALF-2), `posible_confusor_local` (`no_descartado` del LPCMCI local con p > 30; REV7-3),
+`retroalimentacion_o_confusor`, `agregacion_temporal_posible` e `icp_rechaza_todo`.
 
 **Sin entornos el máximo es 3.** En tabular no se crean entornos automáticos.
 

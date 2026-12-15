@@ -25,10 +25,11 @@ __all__ = ["latent_marks", "half_sample_agreement", "season_period_from_index",
            "confusor_check"]
 
 # Clasificación del diagnóstico de confusores (marca en la orientación source→target).
-# Medición del REVISOR (review_04 §2, tabular): una cola de FCI (``-->``/``<--``) apareció en 0/66
-# aristas espurias por latente y en el 18 % de las verdaderas ⇒ es la única señal fuerte, y solo
-# DESCARTA (bajo los supuestos de FCI: fidelidad, sin sesgo de selección, tests correctos). En
-# series (LPCMCI) no es fiable: 4 de 12 espurias quedaron como ``-->``.
+# Validador final (INFORME_VALIDACION_FINAL): en tabular la cola de FCI (``-->``/``<--``) apareció en
+# 5/112 aristas espurias por latente (4 %) y en el 18 % de las verdaderas; solo DESCARTA bajo los
+# supuestos de FCI (fidelidad, sin sesgo de selección, tests correctos). En series (LPCMCI) no es
+# fiable: la espuria de un latente rezagado quedó como ``-->`` en 3 de 4 corridas. Cualquier otra
+# marca (``o->``, ``o-o``, ``x-x``…) cuenta como ``no_descartado``.
 CONFUSOR_STATES = ("descartado", "indicado", "no_descartado", "no_evaluado")
 
 
@@ -87,6 +88,67 @@ def latent_marks(edges: pd.DataFrame, X: np.ndarray, names: Sequence[str], mode:
         m = str(G[s, t, k]) if k <= tau_max else ""
         out.append(m)
     return out, "lpcmci"
+
+
+def _lpcmci_graph(X: np.ndarray, names: Sequence[str], alpha: float, tau_max: int) -> np.ndarray:
+    from tigramite import data_processing as pp
+    from tigramite.independence_tests.parcorr import ParCorr
+    from tigramite.lpcmci import LPCMCI
+
+    res = LPCMCI(pp.DataFrame(X, var_names=list(names)), ParCorr(significance="analytic"),
+                 verbosity=0).run_lpcmci(tau_max=tau_max, pc_alpha=alpha)
+    return np.asarray(res["graph"])
+
+
+def local_latent_marks(edges: pd.DataFrame, X: np.ndarray, names: Sequence[str], alpha: float,
+                       tau_max: int, max_vars: int) -> tuple[list[str], dict[str, Any]]:
+    """LPCMCI LOCAL para series con p > ``max_vars`` (VALF-3).
+
+    Solo se evalúan las aristas del consenso (candidatas). Si las variables que tocan alguna
+    arista del consenso son ≤ ``max_vars``, se corre UNA vez LPCMCI sobre ellas (las excluidas no
+    tienen aristas en el consenso). Si son más, cada arista s–t se evalúa en su vecindario
+    {s, t} ∪ adyacentes de s y t en el consenso (los de mayor adjacency_freq hasta ``max_vars``).
+    Las filas fuera del consenso quedan "n/a" (``no_evaluado``).
+    """
+    idx = {n: i for i, n in enumerate(names)}
+    cons = edges[edges.in_consensus & (edges.source != edges.target)]
+    active = sorted({idx[v] for v in pd.concat([cons.source, cons.target])})
+    out = ["n/a"] * len(edges)
+    info: dict[str, Any] = {"method": "lpcmci_local", "n_active": len(active)}
+    if not active:
+        return out, info
+    pos = {k: i for i, k in enumerate(edges.index)}
+    if len(active) <= max_vars:
+        G = _lpcmci_graph(X[:, active], [names[i] for i in active], alpha, tau_max)
+        loc = {v: k for k, v in enumerate(active)}
+        for i, r in cons.iterrows():
+            k = int(r.lag)
+            out[pos[i]] = str(G[loc[idx[r.source]], loc[idx[r.target]], k]) if k <= tau_max else ""
+        info["scope"] = "subgrafo_activo"
+        return out, info
+    nb: dict[int, dict[int, float]] = {}
+    for r in cons.itertuples(index=False):
+        a, b, f = idx[r.source], idx[r.target], float(r.adjacency_freq)
+        nb.setdefault(a, {})[b] = max(f, nb.get(a, {}).get(b, 0.0))
+        nb.setdefault(b, {})[a] = max(f, nb.get(b, {}).get(a, 0.0))
+    cache: dict[tuple[int, ...], np.ndarray] = {}
+    for i, r in cons.iterrows():
+        s, t, k = idx[r.source], idx[r.target], int(r.lag)
+        if k > tau_max:
+            out[pos[i]] = ""
+            continue
+        extra = {**nb.get(s, {}), **{u: max(w, nb.get(s, {}).get(u, 0.0))
+                                     for u, w in nb.get(t, {}).items()}}
+        extra.pop(s, None)
+        extra.pop(t, None)
+        keep = [u for u, _ in sorted(extra.items(), key=lambda kv: (-kv[1], kv[0]))][: max(max_vars - 2, 0)]
+        vs = tuple(sorted({s, t, *keep}))
+        if vs not in cache:
+            cache[vs] = _lpcmci_graph(X[:, list(vs)], [names[v] for v in vs], alpha, tau_max)
+        loc = {v: j for j, v in enumerate(vs)}
+        out[pos[i]] = str(cache[vs][loc[s], loc[t], k])
+    info.update(scope="vecindario_por_arista", n_runs=len(cache))
+    return out, info
 
 
 def half_sample_agreement(edges: pd.DataFrame, run_full, algorithms: Sequence[str],
