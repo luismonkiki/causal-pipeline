@@ -166,8 +166,8 @@ def case_HF3(n_seeds=5):
         cls1 += list(sp.clase == 1)
         key = h[[(ix[x], ix[y], int(l)) == (a, b, 1) for x, y, l in zip(h.source, h.target, h.lag)]]
         found += len(key) > 0
-        plan_ok += bool(len(key) and ((key.clase == 3) & key.plan_medicion.str.contains("RV")
-                                      & key.plan_medicion.str.contains("entorno")).any())
+        plan_ok += bool(len(key) and ((key.clase == 3) & key.plan_medicion.str.contains("RV", case=False)
+                                      & key.plan_medicion.str.contains("entorno", case=False)).any())
     note = f"espuria Xa(t−1)→Xb candidata en {found}/{n_seeds}; filas del par latente={len(cls1)}"
     return [_cr("HF3", "latent_rows_frac_class1", _frac(cls1) if cls1 else 0.0, 0.0, "<=", n_seeds,
                 notes=note),
