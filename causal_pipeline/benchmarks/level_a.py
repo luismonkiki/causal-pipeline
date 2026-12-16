@@ -43,9 +43,12 @@ class CaseResult:
     runtime_s: float = 0.0
     skip: bool = False
     extra: dict = field(default_factory=dict)
+    status_override: str = ""   # p. ej. «NO_EVALUABLE» (H10′): bloquea --strict si es P0
 
     @property
     def status(self) -> str:
+        if self.status_override:
+            return self.status_override
         if self.skip:
             return "SKIP"
         if self.rojo:

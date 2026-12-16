@@ -30,6 +30,8 @@ from scipy import stats
 
 from . import api as _api
 from . import factors as _factors
+from . import idmap as _idmap
+from . import plan as _plan
 from . import sensitivity as _sens
 from .discovery import checks
 from .discovery.prior import PriorKnowledge
@@ -47,14 +49,15 @@ CLASS_LABELS = {1: "causal_bajo_supuesto", 2: "factor_comun", 3: "candidata_no_d
                 4: "asociacion_sin_direccion", 5: "artefacto_o_no_replicada"}
 HYP_COLUMNS = [
     "rank_evidence", "rank_novelty", "source", "target", "lag", "edge_type", "clase", "clase_label",
-    "eje_A", "eje_B", "eje_C", "direction_basis", "dep_p", "dep_q", "dep_p_factores",
+    "ejes", "eje_A", "eje_B", "eje_C", "direction_basis", "dep_p", "dep_q", "dep_p_factores",
     "dep_q_factores", "dep_p_A", "effect_factores", "rv", "rv_a05", "bench_var", "effect_adj_k1", "t_adj_k1",
-    "robust_k1", "reverse_granger_p", "rho_innov",
+    "robust_k1", "k_bench", "reverse_granger_p", "rho_innov",
     "evidence_level", "evidence_label", "evidence_reasons", "flags", "adjacency_freq", "directed_stability",
     "half_agreement", "pag_mark", "confusor_check", "confirm_n", "confirm_stat", "confirm_p", "confirm_q",
     "confirm_sign_agree", "effect_confirm", "effect_ci_low", "effect_ci_high", "placebo_shift_p",
     "placebo_lead_p", "placebo_lead_fail", "invariance_status", "invariance_p",
-    "env_informative_p", "icp_parent", "novelty", "llm_prior", "hypothesis_text",
+    "env_informative_p", "icp_parent", "novelty", "llm_prior", "hypothesis_text", "supuestos",
+    "plan_medicion",
 ]
 # Topes (R43): el nivel no puede superar el valor indicado
 CAPS = {"deterministic": 0, "prior_violation": 0, "bidireccional_pag": 1, "no_invariante": 2,
@@ -73,11 +76,13 @@ PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
 # ``firma_simetrica`` (Granger inversa y |ρ de innovaciones| > 0.3, §4.2c) la fila baja UN
 # puesto dentro de su clase, sin cambiar la clase.
 INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posible",
-              "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local")
+              "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local",
+              "sin_solapamiento_factores")
 # Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
 ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
                   "estacionalidad_comun": "estacional"}
 RHO_SYMMETRIC = 0.3
+POSITIVITY_R2 = 0.99   # 8b: s casi determinada por Z ∪ F ⇒ el diseño con factores no informa
 MIN_OBS_PER_PARAM = 10
 
 
@@ -437,9 +442,45 @@ class HypothesisResult:
     warnings: list[str]
     config: dict
     timings: dict[str, float] = field(default_factory=dict)
+    id_map: dict = field(default_factory=dict)
+    factors: list = field(default_factory=list)
+    plan: dict = field(default_factory=dict)
 
     def to_csv(self, path) -> None:
         self.hypotheses.to_csv(path, index=False)
+
+    def causales(self) -> pd.DataFrame:
+        """Clases 1 y 3 (``hypotheses_causales.csv``, §4.4)."""
+        return self.hypotheses[self.hypotheses.clase.isin([1, 3])].reset_index(drop=True)
+
+    def asociaciones(self) -> pd.DataFrame:
+        """Clase 4 (``asociaciones.csv``)."""
+        return self.hypotheses[self.hypotheses.clase == 4].reset_index(drop=True)
+
+    def factores_comunes(self) -> pd.DataFrame:
+        """Una fila por factor descubierto (``factores_comunes.csv``)."""
+        t = _plan.factor_table(self.factors)
+        if len(t):
+            t["motivo"] = (self.config.get("factors") or {}).get("reason", "")
+        return t
+
+    def write_outputs(self, out_dir) -> dict[str, Path]:
+        """Escribe hypotheses.csv, hypotheses_causales.csv, factores_comunes.csv,
+        asociaciones.csv, plan.json, self_loops.csv y result.json en ``out_dir``."""
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        paths = {k: out / k for k in ("hypotheses.csv", "hypotheses_causales.csv",
+                                      "factores_comunes.csv", "asociaciones.csv", "plan.json",
+                                      "self_loops.csv", "result.json")}
+        self.to_csv(paths["hypotheses.csv"])
+        self.causales().to_csv(paths["hypotheses_causales.csv"], index=False)
+        self.factores_comunes().to_csv(paths["factores_comunes.csv"], index=False)
+        self.asociaciones().to_csv(paths["asociaciones.csv"], index=False)
+        paths["plan.json"].write_text(json.dumps(self.plan, indent=2, default=_api._json_default,
+                                                 ensure_ascii=False))
+        self.self_loops.to_csv(paths["self_loops.csv"], index=False)
+        self.to_json(paths["result.json"])
+        return paths
 
     def to_json(self, path) -> None:
         payload = {"schema_version": HYP_SCHEMA_VERSION,
@@ -447,6 +488,7 @@ class HypothesisResult:
                    "self_loops": json.loads(self.self_loops.to_json(orient="records")),
                    "split": self.split, "environments": self.environments,
                    "warnings": self.warnings, "config": self.config, "timings": self.timings,
+                   "id_map": self.id_map,
                    "discovery_warnings": self.discovery.warnings,
                    "discovery_failures": self.discovery.failures}
         Path(path).write_text(json.dumps(payload, indent=2, default=_api._json_default,
@@ -457,8 +499,12 @@ class HypothesisResult:
         h = self.hypotheses.head(top)
         lines = ["Hipótesis por clase (1 = causal bajo un supuesto nombrado … 5 = artefacto o no "
                  "replicada); la clase NO es probabilidad de causalidad"]
+        lines += _idmap.id_map_lines(self.id_map)
         fac = self.config.get("factors") or {}
         lines.append(f"Factores pervasivos (F1): k={fac.get('k', 0)} — {fac.get('reason', '')}")
+        if len(self.hypotheses) and "supuestos" in self.hypotheses:
+            lines += _plan.short_list(self.hypotheses, self.factors, self.config.get("mode", ""))
+        lines.append(f"Todas las hipótesis (primeras {top}):")
         has_nov = self.hypotheses["novelty"].notna().any()
         for r in h.itertuples(index=False):
             lag = f"(t−{r.lag})" if self.config.get("mode") == "timeseries" else ""
@@ -544,6 +590,7 @@ def generate_hypotheses(
     lead_horizons: Sequence[int] | None = None,
     seed: int = 0,
     factors: bool = True,
+    domains: dict[str, Sequence[str]] | None = None,
     **discover_kwargs,
 ) -> HypothesisResult:
     """Genera hipótesis causales con ejes A/B/C y clase 1–5 (REDISENO_PIPELINE §1).
@@ -554,6 +601,11 @@ def generate_hypotheses(
     replicada queda en la clase 3 («no distinguible de confusión»), con su valor de robustez.
     ``factors=False`` desactiva la etapa E2 (R65). ``aggregated=True`` (opcional) declara datos
     agregados en el tiempo (solo advierte). ``evidence_level`` (0–4) es una columna deprecada.
+    ``domains`` (opcional, {dominio: [columnas]}) solo describe: correlación de cada factor con
+    cada dominio en el plan de medición (R67) y en ``factores_comunes``; no cambia ninguna clase.
+
+    Además de la tabla: ``result.id_map`` (R66, mapa de identificabilidad E0), ``result.factors``
+    (huella de cada factor) y ``result.plan`` (``plan.json``, R67).
     """
     t_all = time.perf_counter()
     if not 0.2 <= confirm_frac <= 0.7:
@@ -567,6 +619,12 @@ def generate_hypotheses(
     aggregated = bool(discover_kwargs.pop("aggregated", False))
     if not isinstance(data, pd.DataFrame):
         data = pd.DataFrame(data)
+    if domains is not None:
+        if not isinstance(domains, dict):
+            raise ValueError("domains debe ser un dict {dominio: [columnas]}")
+        bad = [c for cols in domains.values() for c in cols if c not in data.columns]
+        if bad:
+            raise ValueError(f"domains nombra columnas inexistentes: {bad}")
     mode = _api._detect_mode(data, mode)
     if confirm_method == "dml" and mode == "timeseries":
         raise ValueError("confirm_method='dml' no está disponible en series: el cross-fitting i.i.d. "
@@ -646,6 +704,15 @@ def generate_hypotheses(
         fm = _factors.estimate_factors(Xd, names, tau_var, timeseries=(mode == "timeseries"))
     U_D = _factors.var_innovations(Xd, tau_var) if mode == "timeseries" else None
     R_innov = np.corrcoef(U_D, rowvar=False) if U_D is not None and len(U_D) > 3 else None
+    # ── E0 (R66): mapa de identificabilidad (descriptivo; muestra completa transformada) ──
+    Xall_df = _prepare_confirm(data, res, mode)
+    Xall = Xall_df.to_numpy(dtype=float)
+    off_all = len(data) - len(Xall)
+    id_map = _idmap.build_id_map(X_all=Xall, names=names, mode=mode, tau=tau_var, fm=fm,
+                                 diagnostics=res.diagnostics, env_kind=env_kind, env_labels=env_all,
+                                 index=data.index, offset=off_all, config=res.config, seed=seed,
+                                 prior=prior)
+    footprints = _plan.factor_footprints(fm, Xall, names, mode, data.index, off_all, domains)
 
     # ── R39: entornos dentro de C ───────────────────────
     if env_all is not None:
@@ -780,6 +847,10 @@ def generate_hypotheses(
         row["direction_basis"] = direction_basis(r.edge_type, lag, r.prior_status, r.flags,
                                                  getattr(r, "algorithms", ""), la)
         row.update(_axis_inputs(Xc, Xd, fm, names, s, t, lag, parents, mode, tau_max))
+        if row.pop("_fac_positivity", False):
+            flags.append("sin_solapamiento_factores")
+        if mode == "timeseries" and pd.notna(row.get("_mech_p")):
+            row["_mech_row"] = int(row["_mech_row"])
         if agg_possible:
             flags.append("agregacion_temporal_posible")
         row["flags"] = ";".join(flags)
@@ -787,8 +858,25 @@ def generate_hypotheses(
         rows.append(row)
 
     H = pd.DataFrame(rows)
+
+    def _c_date(row: int) -> str:
+        i = offset + int(row)
+        return str(data.index[c_pos[i]]) if 0 <= i < len(c_pos) else str(row)
+
+    freq = data.index.freqstr[:1].upper() if isinstance(data.index, pd.PeriodIndex) else ""
+    tier0 = list(prior.tiers[0]) if prior is not None and prior.tiers else []
+    ctx = _plan.context(mode=mode, fm=fm, footprints=footprints, breaks=id_map.get("quiebres", {}),
+                        unit={"M": "meses", "Q": "trimestres", "A": "años", "Y": "años"}.get(
+                            freq, "observaciones"),
+                        tier0=[str(v) for v in tier0], f4=id_map["F4"]["estado"] == "disponible",
+                        f4_levels=id_map["F4"].get("niveles", []),
+                        zero_frac={str(c): float((data[c] == 0).mean()) for c in names
+                                   if c in data.columns},
+                        unit_root=list((res.diagnostics.get("stationarity") or {}).get("unit_root", [])),
+                        transform=res.config.get("transform", "none"), c_date=_c_date)
+    plans: list[list[dict]] = []
     if len(H):
-        H = _finalize(H, q_level, mode, res, fm)
+        H, plans = _finalize(H, q_level, mode, res, fm, ctx)
     else:
         H = pd.DataFrame(columns=HYP_COLUMNS)
     H.attrs["schema_version"] = HYP_SCHEMA_VERSION
@@ -814,9 +902,12 @@ def generate_hypotheses(
     if len(H) and len(nonflat) / len(H) >= 0.5 and env_c is not None:
         warns.append(f"{len(nonflat)} de {len(H)} hipótesis con mecanismo inestable entre entornos: "
                      "posible cambio de régimen")
+    plan_doc = _plan.plan_json(H, footprints, id_map, plans, mode) if len(H) else \
+        _plan.plan_json(H, footprints, id_map, [], mode)
     return HypothesisResult(hypotheses=H, self_loops=self_loops, discovery=res, split=split,
                             environments=env_info, warnings=warns + list(res.warnings),
-                            config=cfg, timings=timings)
+                            config=cfg, timings=timings, id_map=id_map, factors=footprints,
+                            plan=plan_doc)
 
 
 def shift_choices(T: int, period: int | None) -> np.ndarray:
@@ -935,12 +1026,21 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
         cl = list(range(p0 + fm.k, p0 + 2 * fm.k))
         dsf = [with_factors(d, c0, mode, tau_max, lagged_cols=cl) for d in designs]
         out["dep_p_factores"] = _dep_p(Xc_a, Xd_a, dsf)
+        # 8b (positividad, REDISENO_SECCION8 §8.3.8): si F(t) y el resto de Z reproducen a s
+        # (R² ≥ POSITIVITY_R2, p. ej. cuando la exclusión de t y sus descendientes deja F(t) casi
+        # igual a s), el diseño con factores no informa: su p sería ruido numérico.
+        r2 = max(_r2_x_on_z(*d.build(Xc_a)[1:3]) for d in dsf)
+        out["_r2_sZF"] = r2
+        if np.isfinite(r2) and r2 >= POSITIVITY_R2:
+            out["dep_p_factores"] = np.nan
+            out["_fac_positivity"] = True
         if np.isfinite(out["dep_p_factores"]):
             out["_fac_ok"] = True
             final, Xf = dsf[0], Xc_a
             y, x, Z, _ = final.build(Xf)
             out["effect_factores"] = _std_coef(y, x, Z)
-    y, x, Z, _ = final.build(Xf)
+    y, x, Z, tt = final.build(Xf)
+    out.update(_row_checks(y, x, Z, tt, mode))
     if len(y) >= MIN_OBS_PER_PARAM * (Z.shape[1] + 2):
         # R54: la referencia es una covariable OBSERVADA (no un puntaje de factor, que contiene a s)
         bench = [j for j, (v, _) in enumerate(final.z) if v not in (s, t) and v < len(names)]
@@ -949,7 +1049,73 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
         out.update(_sens.edge_sensitivity(y, x, Z, bench, bnames))
     else:
         out.update(rv=np.nan, rv_a05=np.nan, bench_var="ninguna", effect_adj_k1=np.nan,
-                   t_adj_k1=np.nan, robust_k1=False)
+                   t_adj_k1=np.nan, robust_k1=False, k_bench=np.nan)
+    return out
+
+
+def _r2_x_on_z(x: np.ndarray, Z: np.ndarray) -> float:
+    """R² de x sobre [1, Z] (positividad de s dado Z ∪ F)."""
+    if not Z.size or x.var() <= 0:
+        return 0.0
+    rx = _resid(x, _basis(Z))
+    return float(1 - rx.var() / x.var())
+
+
+def ljung_box_p(e: np.ndarray, lags: int = 10) -> float:
+    """p de Ljung–Box (H0: sin autocorrelación hasta ``lags``)."""
+    n = len(e)
+    if n <= lags + 5:
+        return float("nan")
+    e = e - e.mean()
+    d = float(e @ e)
+    if d <= 0:
+        return float("nan")
+    rho = np.array([float(e[k:] @ e[:-k]) / d for k in range(1, lags + 1)])
+    Q = n * (n + 2) * float(np.sum(rho ** 2 / (n - np.arange(1, lags + 1))))
+    return float(stats.chi2.sf(Q, lags))
+
+
+def reset_p(y: np.ndarray, x: np.ndarray, Z: np.ndarray) -> float:
+    """RESET de Ramsey: F de añadir ŷ² y s² a la regresión de confirmación (§8.3.10)."""
+    M = np.column_stack([np.ones(len(y)), x, Z]) if Z.size else np.column_stack([np.ones(len(y)), x])
+    b, *_ = np.linalg.lstsq(M, y, rcond=None)
+    yh = M @ b
+    r0 = y - yh
+    xs = (x - x.mean()) / (x.std() or 1.0)
+    yhs = (yh - yh.mean()) / (yh.std() or 1.0)
+    M1 = np.column_stack([M, yhs ** 2, xs ** 2])
+    b1, *_ = np.linalg.lstsq(M1, y, rcond=None)
+    r1 = y - M1 @ b1
+    dof = len(y) - M1.shape[1]
+    rss0, rss1 = float(r0 @ r0), float(r1 @ r1)
+    if dof < 1 or rss1 <= 0:
+        return float("nan")
+    F = ((rss0 - rss1) / 2) / (rss1 / dof)
+    return float(stats.f.sf(F, 2, dof))
+
+
+def _row_checks(y: np.ndarray, x: np.ndarray, Z: np.ndarray, tt: np.ndarray, mode: str) -> dict:
+    """Comprobaciones de la columna ``supuestos`` sobre el diseño final en C (§8.3): Ljung–Box,
+    RESET, R² de s sobre Z y CUSUM-κ de los residuos de t (mecanismo estable)."""
+    out = {"_lb_p": np.nan, "_reset_p": np.nan, "_r2_sZ": np.nan, "_mech_p": np.nan, "_mech_row": -1}
+    if len(y) < MIN_OBS_PER_PARAM * (Z.shape[1] + 2):
+        return out
+    M = np.column_stack([np.ones(len(y)), x, Z]) if Z.size else np.column_stack([np.ones(len(y)), x])
+    b, *_ = np.linalg.lstsq(M, y, rcond=None)
+    e = y - M @ b
+    out["_reset_p"] = reset_p(y, x, Z)
+    if Z.size and x.var() > 0:
+        Q = _basis(Z)
+        rx = _resid(x, Q)
+        out["_r2_sZ"] = float(1 - rx.var() / x.var())
+    else:
+        out["_r2_sZ"] = 0.0
+    if mode == "timeseries":
+        out["_lb_p"] = ljung_box_p(e)
+        cs = _idmap.cusum_sq_kappa(e)
+        if np.isfinite(cs["p"]):
+            out["_mech_p"] = cs["p"]
+            out["_mech_row"] = int(tt[min(max(cs["k"], 0), len(tt) - 1)])
     return out
 
 
@@ -973,8 +1139,9 @@ def _dml_confirm(y: np.ndarray, x: np.ndarray, Z: np.ndarray, seed: int) -> dict
 SUPUESTO_B = {"tiempo": "muestreo a la escala causal", "no_gaussianidad":
               "linealidad y ruidos independientes no gaussianos", "v_estructura": "fidelidad",
               "prior": "conocimiento previo correcto"}
-SUPUESTO_C = {"descartada[factores]": "el latente es pervasivo y queda capturado por los factores; "
-                                     "el factor no es una cadena de series observadas"}
+SUPUESTO_C = {"descartada[factores]": "el confusor es un factor estático pervasivo (carga en ≥ 4 "
+                                     "series, sin rezagos propios) y queda capturado por los "
+                                     "factores; el factor no es una cadena de series observadas"}
 
 
 def _text(r, mode: str) -> str:
@@ -1028,6 +1195,9 @@ def _text(r, mode: str) -> str:
     if "firma_simetrica" in fl:
         adv.append("firma simétrica (Granger en ambos sentidos e innovaciones correlacionadas): "
                    "baja un puesto en el orden")
+    if "sin_solapamiento_factores" in fl:
+        adv.append(f"{r['source']} queda casi determinada por los factores y el resto de Z: el ajuste "
+                   "por factores no se pudo evaluar (confusión no distinguible)")
     if "posible_confusor_local" in fl:
         adv.append("el diagnóstico local de LPCMCI no descarta un confusor (informativo, no resta "
                    "nivel; con muchas series no discrimina)")
@@ -1170,8 +1340,10 @@ def _rank(H: pd.DataFrame) -> pd.DataFrame:
     return H.iloc[order].reset_index(drop=True)
 
 
-def _finalize(H: pd.DataFrame, q_level: float, mode: str, res, fm=None) -> pd.DataFrame:
-    """Ladder deprecada, ejes y clases, orden (§4) y texto."""
+def _finalize(H: pd.DataFrame, q_level: float, mode: str, res, fm=None,
+              ctx: dict | None = None) -> tuple[pd.DataFrame, list[list[dict]]]:
+    """Ladder deprecada, ejes y clases, orden (§4), texto, ``supuestos`` y plan (R64′, R67).
+    Devuelve (tabla, acciones del plan por fila, en el orden de la tabla)."""
     H = _deprecated_ladder(H, q_level, mode)
     H = _axes(H, q_level, fm)
     H = _rank(H)
@@ -1179,7 +1351,22 @@ def _finalize(H: pd.DataFrame, q_level: float, mode: str, res, fm=None) -> pd.Da
     H["rank_novelty"] = H["novelty"].rank(ascending=False, method="min") if H["novelty"].notna().any() \
         else np.nan
     H["hypothesis_text"] = [_text(r, mode) for r in H.to_dict("records")]
+    H["ejes"] = [f"A={a};B={b};C={c}" for a, b, c in zip(H.eje_A, H.eje_B, H.eje_C)]
+    plans: list[list[dict]] = []
+    if ctx is None:
+        ctx = _plan.context(mode=mode, fm=fm, footprints=[], breaks={}, unit="observaciones",
+                            tier0=[], f4=False, zero_frac={}, unit_root=[], transform="none",
+                            c_date=str)
+    _plan.attach_factor_edges(H, ctx["footprints"], mode)
+    recs = H.to_dict("records")
+    H["supuestos"] = [_plan.row_assumptions(r, ctx) for r in recs]
+    txts = []
+    for r in recs:
+        t_, a_ = _plan.row_plan(r, ctx)
+        txts.append(t_)
+        plans.append(a_)
+    H["plan_medicion"] = txts
     for c in HYP_COLUMNS:
         if c not in H.columns:
             H[c] = np.nan
-    return H[HYP_COLUMNS]
+    return H[HYP_COLUMNS], plans

@@ -1,0 +1,313 @@
+"""
+Nivel H2 del banco: validación de las clases 1–5 (REDISENO_PIPELINE §6).
+
+Casos P0 (evaluables con la vuelta P0 del rediseño): HF1, HF2, HF3, HN2, HR1 y H10′ (H10p).
+Casos que dependen de requisitos P1 (HN1: R68; HB1 y HB2: R69; HP1: R70; HA1: R71) quedan
+registrados en SKIP, no P0, con la razón.
+
+**H10′** (regla decidida por Luis): agrupa las aristas de los casos H2 y de H1–H9 (si el
+nivel H no corrió en el mismo proceso, H10′ corre H1–H9 para obtenerlas). Si la clase 1 tiene
+menos de ``H10P_MIN_CLASS1`` relaciones en total, H10′ es **NO EVALUABLE** y bloquea
+``--strict`` (nunca un NaN que pasa). Con ≥ 5: precisión de la clase 1 ≥ 0.90 y la clase 1
+no contiene más del 10 % de las espurias por latente.
+
+Configuración: ``latent_check=False`` y ``split_halves=False`` en todos los casos H2, porque
+solo alimentan columnas informativas o la escalera deprecada, no los ejes ni la clase (ver
+DESVIACIONES, «Iteración 8b»).
+"""
+from __future__ import annotations
+
+import logging
+import os
+import warnings
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+from typing import Callable
+
+import numpy as np
+import pandas as pd
+
+from .. import generate_hypotheses
+from . import hgen, level_h
+from .level_a import CaseResult
+
+logger = logging.getLogger("causal_pipeline.benchmarks")
+
+N_BOOT_H2 = 20
+N_BOOT_H2_LARGE = 5           # p ≥ 30 (presupuesto de ~25 min con 2 núcleos; ver DESVIACIONES)
+WORKERS = int(os.environ.get("CAUSAL_H2_WORKERS", "2"))
+H10P_MIN_CLASS1 = 5
+EDGES2: list[dict] = []       # registros por arista de los casos H2 (clase, correcta, latente)
+FAST = dict(latent_check=False, split_halves=False)
+
+
+def _cr(case, metric, value, thr, comp, seeds, **kw) -> CaseResult:
+    ops = {">=": np.greater_equal, "<=": np.less_equal, "==": np.equal, ">": np.greater}
+    passed = bool(ops[comp](value, thr)) if np.isfinite(value) else False
+    return CaseResult("H2", case, metric, float(value), float(thr), comp, passed, seeds, **kw)
+
+
+def _gh(df, large=False, **kw):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return generate_hypotheses(df, **{"n_bootstrap": N_BOOT_H2_LARGE if large else N_BOOT_H2,
+                                          **FAST, **kw})
+
+
+def _job(spec):
+    """Una corrida (en un proceso aparte): genera los datos y devuelve (h, factores_comunes)."""
+    kind, s, kw = spec
+    if kind == "HF1":
+        df = hgen.factor_var(s, k=10)[0]
+    elif kind == "HF2":
+        df = hgen.hub_var(s, lag=kw.pop("hub_lag"))[0]
+    elif kind == "HN2":
+        df = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + s)[0]
+    elif kind == "HR1":
+        from ..api import Budget
+        df = hgen.realistic32(s)
+        if "budget_ratio" in kw:
+            kw["budget"] = Budget(max_lag_param_ratio=kw.pop("budget_ratio"))
+        kw["domains"] = hgen.REAL32_DOMAINS
+    else:
+        raise ValueError(kind)
+    r = _gh(df, large=True, **kw)
+    return r.hypotheses, r.factores_comunes()
+
+
+def _pmap(specs):
+    """Corre las corridas en ``WORKERS`` procesos (``spawn``); con 1, en serie."""
+    if WORKERS <= 1 or len(specs) <= 1:
+        return [_job(sp) for sp in specs]
+    with ProcessPoolExecutor(max_workers=WORKERS, mp_context=get_context("spawn")) as ex:
+        return list(ex.map(_job, specs))
+
+
+def _rec(case, h: pd.DataFrame, correct, latent):
+    for r, c, lt in zip(h.to_dict("records"), correct, latent):
+        EDGES2.append({"case": case, "clase": int(r["clase"]), "correct": bool(c),
+                       "latent": bool(lt), "source": r["source"], "target": r["target"],
+                       "lag": int(r["lag"])})
+
+
+def _frac(x) -> float:
+    x = np.asarray(x, dtype=float)
+    return float(x.mean()) if len(x) else float("nan")
+
+
+# ── HF1: factor pervasivo ───────────────────────────────
+
+def case_HF1(n_seeds=5):
+    spur, true_ok, fac_ok, n_true = [], 0, 0, 0
+    outs = _pmap([("HF1", s, dict(mode="timeseries", seed=s)) for s in range(n_seeds)])
+    for s, (h, ft) in enumerate(outs):
+        _, links, loaded = hgen.factor_var(s, k=10)
+        names = [f"X{i}" for i in range(30)]
+        ix = {n: i for i, n in enumerate(names)}
+        lo = set(loaded)
+        truth = {(i, j, l) for (i, j, l) in links if i != j}
+        corr = [(ix[a], ix[b], int(l)) in truth for a, b, l in zip(h.source, h.target, h.lag)]
+        lat = [(ix[a] in lo and ix[b] in lo and not c) for a, b, c in zip(h.source, h.target, corr)]
+        _rec("HF1", h, corr, lat)
+        spur += list(h.clase[np.asarray(lat, bool)].isin([1, 3])) if len(h) else []
+        for (i, j, l) in truth:
+            n_true += 1
+            m = h[(h.source == names[i]) & (h.target == names[j]) & (h.lag == l)]
+            true_ok += bool(len(m) and m.clase.isin([1, 3]).any())
+        best = max((len(set(str(x).split(";")) & {names[i] for i in loaded})
+                    for x in ft.series_cargadas), default=0)
+        fac_ok += best >= 8
+    note = f"espurias entre cargadas candidatas={len(spur)}; verdaderas={n_true}"
+    return [_cr("HF1", "spurious_loaded_frac_class13", _frac(spur), 0.20, "<=", n_seeds, notes=note),
+            _cr("HF1", "true_frac_class13", true_ok / max(n_true, 1), 0.90, ">=", n_seeds, notes=note),
+            _cr("HF1", "seeds_factor_with_ge8_of_10_loaded", fac_ok, n_seeds, ">=", n_seeds)]
+
+
+# ── HF2: hub observado ──────────────────────────────────
+
+def case_HF2(n_seeds=5, lag=1):
+    ok, tot, zero_fac = 0, 0, 0
+    outs = _pmap([("HF2", s, dict(mode="timeseries", seed=s, hub_lag=lag)) for s in range(n_seeds)])
+    for s, (h, ft) in enumerate(outs):
+        _, links = hgen.hub_var(s, lag=lag)
+        names = [f"X{i}" for i in range(30)]
+        ix = {n: i for i, n in enumerate(names)}
+        truth = {(i, j, l) for (i, j, l) in links if i != j}
+        corr = [(ix[a], ix[b], int(l)) in truth for a, b, l in zip(h.source, h.target, h.lag)]
+        _rec("HF2", h, corr, [False] * len(h))
+        for (i, j, l) in truth:
+            tot += 1
+            m = h[(h.source == names[i]) & (h.target == names[j]) & (h.lag == l)]
+            ok += bool(len(m) and m.clase.isin([1, 3]).any())
+        zero_fac += len(ft) == 0
+    return [_cr("HF2", "hub_edges_frac_class13", ok / max(tot, 1), 0.90, ">=", n_seeds,
+                notes=f"hub X0 → X1..X9 con rezago {lag}; aristas={tot}"),
+            _cr("HF2", "seeds_zero_factors", zero_fac, int(np.ceil(0.8 * n_seeds)), ">=", n_seeds)]
+
+
+# ── HF3: latente no pervasivo (k = 2), gaussiano ────────
+
+def case_HF3(n_seeds=5):
+    cls1, plan_ok, found = [], 0, 0
+    for s in range(n_seeds):
+        df, links, (a, b) = hgen.var_hidden(s, noise="gauss")
+        h = _gh(df, mode="timeseries", seed=s).hypotheses
+        names = list(df.columns)
+        ix = {n: i for i, n in enumerate(names)}
+        corr = [(ix[x], ix[y], int(l)) in links for x, y, l in zip(h.source, h.target, h.lag)]
+        lat = [frozenset((ix[x], ix[y])) == frozenset((a, b)) and not c
+               for x, y, c in zip(h.source, h.target, corr)]
+        _rec("HF3", h, corr, lat)
+        sp = h[np.asarray(lat, bool)] if len(h) else h
+        cls1 += list(sp.clase == 1)
+        key = h[[(ix[x], ix[y], int(l)) == (a, b, 1) for x, y, l in zip(h.source, h.target, h.lag)]]
+        found += len(key) > 0
+        plan_ok += bool(len(key) and ((key.clase == 3) & key.plan_medicion.str.contains("RV")
+                                      & key.plan_medicion.str.contains("entorno")).any())
+    note = f"espuria Xa(t−1)→Xb candidata en {found}/{n_seeds}; filas del par latente={len(cls1)}"
+    return [_cr("HF3", "latent_rows_frac_class1", _frac(cls1) if cls1 else 0.0, 0.0, "<=", n_seeds,
+                notes=note),
+            _cr("HF3", "seeds_class3_plan_rv_entorno", plan_ok, n_seeds, ">=", n_seeds, notes=note)]
+
+
+# ── HN2: gaussiano (pares de R01 y SCM tabular con latentes) ──
+
+def case_HN2(n_seeds=5):
+    conf1, cause1 = [], []
+    outs = _pmap([("HN2", s, dict(mode="tabular", seed=s)) for s in range(n_seeds)])
+    for s in range(n_seeds):
+        for kind in ("causa", "confusor", "causa_confusor"):
+            df, causal = hgen.gauss_pair(s, kind)
+            h = _gh(df, mode="tabular", seed=s).hypotheses
+            corr = [causal and a == "x" and b == "y" for a, b in zip(h.source, h.target)]
+            lat = [not causal] * len(h)
+            _rec(f"HN2_{kind}", h, corr, lat)
+            (cause1 if causal else conf1).extend(list(h.clase == 1))
+        df, W, latp, _ = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + s)
+        h = outs[s][0]
+        ix = {c: i for i, c in enumerate(df.columns)}
+        adj = [W[ix[a], ix[b]] != 0 or W[ix[b], ix[a]] != 0 for a, b in zip(h.source, h.target)]
+        corr = [W[ix[a], ix[b]] != 0 for a, b in zip(h.source, h.target)]
+        lat = [(not d) and frozenset((ix[a], ix[b])) in latp for a, b, d in zip(h.source, h.target, adj)]
+        _rec("HN2_scm30", h, corr, lat)
+        cl = h.clase.to_numpy() == 1
+        cause1 += list(cl[np.asarray(adj, bool)])
+        conf1 += list(cl[np.asarray(lat, bool)])
+    note = f"filas de confusores={len(conf1)}; filas causales={len(cause1)}"
+    return [_cr("HN2", "confounder_rows_frac_class1", _frac(conf1) if conf1 else 0.0, 0.05, "<=",
+                n_seeds, notes=note),
+            _cr("HN2", "causal_rows_frac_class1", _frac(cause1) if cause1 else 0.0, 0.05, "<=",
+                n_seeds, notes=note)]
+
+
+# ── HR1: caso realista (validation/11_descubrimiento.py) ─
+
+HR1_CONFIGS = {"A_por_defecto": {},
+               "B_recomendada": dict(transform="auto", deseasonalize=True, fdr=True),
+               "C_recomendada_tau3": dict(transform="auto", deseasonalize=True, fdr=True, tau_max=3,
+                                          budget_ratio=0.6)}
+
+
+def case_HR1(n_seeds=2):
+    lat = set(hgen.REAL32_LATENT)
+    truth = hgen.REAL32_PLANTED | hgen.REAL32_WITHIN
+    runs_ok, runs, top5_bad, literal23 = 0, 0, 0, 0
+    detail = []
+    specs = [("HR1", s, dict(seed=0, **kw)) for s in range(n_seeds) for kw in HR1_CONFIGS.values()]
+    outs = iter(_pmap(specs))
+    for s in range(n_seeds):
+        for cname in HR1_CONFIGS:
+            h, ft = next(outs)
+            corr = [(a, b, int(l)) in truth for a, b, l in zip(h.source, h.target, h.lag)]
+            isl = [frozenset((a, b)) <= lat and a != b for a, b in zip(h.source, h.target)]
+            _rec(f"HR1_{cname}", h, corr, isl)
+            sp = h[np.asarray(isl, bool)] if len(h) else h
+            fac = any(len(set(str(x).split(";")) & lat) >= 2 for x in ft.series_cargadas)
+            no1 = bool((sp.clase != 1).all())
+            in23 = bool(sp.clase.isin([2, 3]).all()) if len(sp) else True
+            literal23 += bool(fac or in23)
+            runs += 1
+            runs_ok += bool(fac or no1)
+            top5 = h[h.clase == 1].head(5)
+            top5_bad += int(sum(frozenset((a, b)) <= lat for a, b in zip(top5.source, top5.target)))
+            detail.append(f"s{s}/{cname}: factor={'sí' if fac else 'no'}, espurias="
+                          f"{sp.clase.value_counts().sort_index().to_dict()}")
+    note = ("criterio: factor con ≥ 2 de las 3 series del latente en factores_comunes, o ninguna "
+            f"espuria del latente en la clase 1; lectura literal (todas en 2–3): {literal23}/{runs}. "
+            + " | ".join(detail))
+    return [_cr("HR1", "runs_latent_factor_or_not_class1", runs_ok, 4, ">=", runs, notes=note),
+            _cr("HR1", "latent_spurious_in_top5_class1", top5_bad, 0, "<=", runs)]
+
+
+# ── Casos que dependen de requisitos P1 ─────────────────
+
+def _skip(case, req, why):
+    def fn(n_seeds=5):
+        return [CaseResult("H2", case, "-", float("nan"), float("nan"), "", False, n_seeds,
+                           p0=False, skip=True, notes=f"no P0: necesita {req} (P1). {why}")]
+    return fn
+
+
+# ── H10′: calibración por clase ─────────────────────────
+
+def _h_records() -> list[dict]:
+    """Registros de H1–H9 con clase; si el nivel H no corrió en este proceso, se corren."""
+    recs = [e for e in level_h.EDGES if "clase" in e and not e["case"].startswith("H10")]
+    if recs:
+        return recs
+    level_h.EDGES.clear()
+    for k in ("H1", "H2", "H3", "H4", "H5", "H6", "H6b", "H7", "H8", "H9"):
+        try:
+            level_h.CASES[k](level_h.DEFAULT_SEEDS.get(k, 5))
+        except Exception as exc:  # el caso falló: H10′ sigue con lo que haya
+            logger.warning("H10′: %s falló: %s", k, exc)
+    return [e for e in level_h.EDGES if "clase" in e and not e["case"].startswith("H10")]
+
+
+def case_H10p(n_seeds=1):
+    E = pd.DataFrame(EDGES2 + _h_records())
+    if E.empty:
+        return [CaseResult("H2", "H10p", "class1_edges", 0.0, H10P_MIN_CLASS1, ">=", False, 0,
+                           status_override="NO_EVALUABLE",
+                           notes="NO EVALUABLE: no hay aristas registradas; bloquea la aprobación")]
+    c1 = E[E.clase == 1]
+    n1 = len(c1)
+    by_case = "; ".join(f"{k}: {v}" for k, v in c1.groupby("case").size().items()) or "ninguna"
+    cls = "; ".join(f"clase {k}: {v}" for k, v in E.groupby("clase").size().items())
+    note = f"aristas agrupadas={len(E)} ({cls}); clase 1 por caso: {by_case}"
+    rows = [_cr("H10p", "class1_edges", n1, H10P_MIN_CLASS1, ">=", 1, notes=note)]
+    if n1 < H10P_MIN_CLASS1:
+        rows[0].status_override = "NO_EVALUABLE"
+        rows[0].notes = (f"NO EVALUABLE: la clase 1 tiene {n1} < {H10P_MIN_CLASS1} relaciones en todos "
+                         "los escenarios juntos; bloquea la aprobación. " + note)
+        return rows
+    lat = E[E.latent]
+    rows.append(_cr("H10p", "precision_class1", float(c1.correct.mean()), 0.90, ">=", 1,
+                    notes=f"clase 1: {n1} aristas, {int(c1.correct.sum())} correctas; " + by_case))
+    rows.append(_cr("H10p", "latent_spurious_frac_in_class1",
+                    float((lat.clase == 1).mean()) if len(lat) else 0.0, 0.10, "<=", 1,
+                    notes=f"espurias por latente registradas={len(lat)}, en clase 1="
+                          f"{int((lat.clase == 1).sum())}"))
+    return rows
+
+
+CASES: dict[str, Callable[..., list[CaseResult]]] = {
+    "HF1": case_HF1, "HF2": case_HF2, "HF3": case_HF3, "HN2": case_HN2, "HR1": case_HR1,
+    "HN1": _skip("HN1", "R68", "clasificación por pares no gaussiana (HSIC de residuos)"),
+    "HB1": _skip("HB1", "R69", "quiebres como entornos (prueba focal y TOST)"),
+    "HB2": _skip("HB2", "R69", "quiebres como entornos (prueba focal y TOST)"),
+    "HP1": _skip("HP1", "R70", "panel como entornos (unit_col)"),
+    "HA1": _skip("HA1", "R71", "anclas exógenas declaradas (domains con exogeno=True)"),
+    "H10p": case_H10p,
+}
+DEFAULT_SEEDS = {"HR1": 2, "H10p": 1}
+
+
+def class_table() -> pd.DataFrame:
+    """Precisión por clase y caso (para report.md)."""
+    E = pd.DataFrame(EDGES2)
+    if E.empty:
+        return E
+    t = E.groupby(["case", "clase"]).agg(precision=("correct", "mean"), n=("correct", "size"),
+                                         latentes=("latent", "sum")).reset_index()
+    return t

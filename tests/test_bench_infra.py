@@ -56,3 +56,24 @@ def test_no_network_in_tests():
     here = pathlib.Path(__file__).parent
     pat = re.compile(r"requests\.get|url" + "open")
     assert not [p for p in here.rglob("*.py") if pat.search(p.read_text())]
+
+
+def test_h10p_no_evaluable_blocks_strict(tmp_path, monkeypatch, capsys):
+    """H10′ con < 5 relaciones de clase 1 es NO EVALUABLE y bloquea --strict (nunca NaN que pasa)."""
+    from causal_pipeline.benchmarks import level_h2
+    recs = [dict(case="Hx", group="g", correct=True, clase=1, latent=False)] * 3
+    recs += [dict(case="Hx", group="g", correct=False, clase=3, latent=True)] * 4
+    monkeypatch.setattr(level_h2, "EDGES2", [])
+    monkeypatch.setattr(level_h2, "_h_records", lambda: list(recs))
+    code = report.run_bench("H2", tmp_path, cases=["H10p"], strict=True)
+    assert code != 0
+    df = pd.read_csv(tmp_path / "results.csv")
+    assert df.status.tolist() == ["NO_EVALUABLE"]
+    assert "BLOQUEA" in capsys.readouterr().err
+    # con >= 5 se evalúa de verdad: precisión 5/6 < 0.90 => FAIL, no NaN
+    recs += [dict(case="Hx", group="g", correct=True, clase=1, latent=False)] * 2
+    recs += [dict(case="Hx", group="g", correct=False, clase=1, latent=True)]
+    code = report.run_bench("H2", tmp_path, cases=["H10p"], strict=True)
+    df = pd.read_csv(tmp_path / "results.csv").set_index("metric")
+    assert code != 0 and df.loc["precision_class1", "status"] == "FAIL"
+    assert abs(df.loc["precision_class1", "value"] - 5 / 6) < 1e-9

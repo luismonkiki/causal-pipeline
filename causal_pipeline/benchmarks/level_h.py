@@ -37,11 +37,14 @@ def _gh(df, **kw):
         return generate_hypotheses(df, **{"n_bootstrap": N_BOOT_H, **kw})
 
 
-def _record(case, group, h: pd.DataFrame, correct):
-    for r, c in zip(h.to_dict("records"), correct):
+def _record(case, group, h: pd.DataFrame, correct, latent=None):
+    """Registra cada arista: nivel deprecado, clase (H10′ del nivel H2), si es verdadera y si es
+    una espuria por latente (pares que comparten un confusor plantado)."""
+    latent = [False] * len(h) if latent is None else list(latent)
+    for r, c, lt in zip(h.to_dict("records"), correct, latent):
         EDGES.append({"case": case, "group": group, "level": int(r["evidence_level"]),
-                      "correct": bool(c), "source": r["source"], "target": r["target"],
-                      "lag": int(r["lag"])})
+                      "clase": int(r["clase"]), "correct": bool(c), "latent": bool(lt) and not bool(c),
+                      "source": r["source"], "target": r["target"], "lag": int(r["lag"])})
 
 
 def _ts_correct(h: pd.DataFrame, links, names) -> list[bool]:
@@ -91,16 +94,17 @@ def case_H4(n_seeds=5):
         df, W, lat, _ = hgen.gen_tabular(2000, 10, "laplace", 0.0, 0.15, 10_000 + s)
         h = _gh(df, mode="tabular", seed=s).hypotheses
         ix = {c: i for i, c in enumerate(df.columns)}
-        corr = []
+        corr, latf = [], []
         for r in h.itertuples(index=False):
             i, j = ix[r.source], ix[r.target]
             adj = W[i, j] != 0 or W[j, i] != 0
             corr.append(adj)
+            latf.append((not adj) and frozenset((i, j)) in lat)
             if adj:
                 true_lv.append(int(r.evidence_level))
             elif frozenset((i, j)) in lat:
                 lat_lv.append(int(r.evidence_level))
-        _record("H4", "dificil", h, corr)
+        _record("H4", "dificil", h, corr, latf)
     lat_lv, true_lv = np.array(lat_lv), np.array(true_lv)
     frac_lat = float(np.mean(lat_lv <= 1)) if len(lat_lv) else float("nan")
     frac_true = float(np.mean(true_lv >= 2)) if len(true_lv) else float("nan")
@@ -121,6 +125,12 @@ def case_H4(n_seeds=5):
         _cr("H4", "GUARD_auc_level_true_vs_latent", auc, 0.40, ">=", n_seeds, notes=note)]
 
 
+def _hidden_latent(h, ab, names, correct):
+    ix = {n: i for i, n in enumerate(names)}
+    return [frozenset((ix[s], ix[t])) == frozenset(ab) and not c
+            for s, t, c in zip(h.source, h.target, correct)]
+
+
 def _hidden_rows(h, ab, names):
     ix = {n: i for i, n in enumerate(names)}
     a, b = ab
@@ -132,7 +142,8 @@ def case_H5(n_seeds=5):
     for s in range(n_seeds):
         df, links, ab = hgen.var_hidden(s)
         h = _gh(df, mode="timeseries", seed=s).hypotheses
-        _record("H5", "dificil", h, _ts_correct(h, links, list(df.columns)))
+        c5 = _ts_correct(h, links, list(df.columns))
+        _record("H5", "dificil", h, c5, _hidden_latent(h, ab, list(df.columns), c5))
         sp = _hidden_rows(h, ab, list(df.columns))
         found += len(sp) > 0
         reached4 += int((sp.evidence_level >= 4).sum()) > 0
@@ -149,7 +160,8 @@ def _h6_core(n_seeds, T, change_at, confirm_frac):
     for s in range(n_seeds):
         df, links, ab = hgen.var_hidden(s, T=T, latent_var_change=3.0, change_at=change_at)
         h = _gh(df, mode="timeseries", seed=s, confirm_frac=confirm_frac).hypotheses
-        _record(f"H6_T{T}", "dificil", h, _ts_correct(h, links, list(df.columns)))
+        c6 = _ts_correct(h, links, list(df.columns))
+        _record(f"H6_T{T}", "dificil", h, c6, _hidden_latent(h, ab, list(df.columns), c6))
         sp = _hidden_rows(h, ab, list(df.columns))
         if len(sp):
             found += 1
@@ -253,7 +265,9 @@ def case_H10(n_seeds=1):
         h = _gh(df, mode="tabular", seed=k, n_bootstrap=N_BOOT_H if p == 10 else 10).hypotheses
         ix = {c: i for i, c in enumerate(df.columns)}
         corr = [W[ix[a], ix[b]] != 0 or W[ix[b], ix[a]] != 0 for a, b in zip(h.source, h.target)]
-        _record(f"H10_tab_p{p}_n{n}_{noise}_hid{hid}", "dificil" if hid else "sin_violaciones", h, corr)
+        latf = [(not c) and frozenset((ix[a], ix[b])) in lat for a, b, c in zip(h.source, h.target, corr)]
+        _record(f"H10_tab_p{p}_n{n}_{noise}_hid{hid}", "dificil" if hid else "sin_violaciones", h, corr,
+                latf)
     E = pd.DataFrame(EDGES)
     rows = []
     if E.empty:

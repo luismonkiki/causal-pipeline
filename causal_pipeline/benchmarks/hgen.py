@@ -12,7 +12,8 @@ import pandas as pd
 __all__ = ["make_links", "companion_radius", "stabilize", "simulate_var", "ts_frame",
            "gen_tabular", "var_hidden", "seasonal_common", "monetary_chain", "var_env_noise",
            "var_break_flip", "ar1_independent", "factor_var", "hub_var", "factor_mixed",
-           "chain_var", "THEORIST_TRUE_EDGES"]
+           "chain_var", "THEORIST_TRUE_EDGES", "realistic32", "REAL32_NAMES", "REAL32_PLANTED",
+           "REAL32_WITHIN", "REAL32_LATENT", "gauss_pair"]
 
 
 def make_links(p, max_lag, seed, auto=0.5, n_cross=None, coef=(0.3, 0.6)):
@@ -131,7 +132,7 @@ def gen_tabular(n, p, noise, frac_nonlin, frac_hidden, seed, edges_per_node=1.0)
     return pd.DataFrame(X, columns=[f"X{i}" for i in range(p)]), W, lat_pairs, {"n_latent": k}
 
 
-def var_hidden(seed, p=5, T=500, latent_var_change=None, change_at=0.5):
+def var_hidden(seed, p=5, T=500, latent_var_change=None, change_at=0.5, noise="t5"):
     """Caso ``hidden``: L(t−1)→Xa, L(t−2)→Xb, L AR(0.5). Espuria esperada Xa(t−1)→Xb.
 
     ``latent_var_change``: factor de la desviación típica del ruido de L a partir de la
@@ -150,7 +151,7 @@ def var_hidden(seed, p=5, T=500, latent_var_change=None, change_at=0.5):
     if latent_var_change:
         scale = np.ones((T, p + 1))
         scale[int(change_at * T):, p] = latent_var_change
-    X = simulate_var(sim, p + 1, T, seed, noise="t5", noise_scale=scale)[:, :p]
+    X = simulate_var(sim, p + 1, T, seed, noise=noise, noise_scale=scale)[:, :p]
     return ts_frame(X), links, (a, b)
 
 
@@ -232,10 +233,14 @@ def _t5(rng, size):
     return rng.standard_t(5, size=size) / np.sqrt(5 / 3)
 
 
-def factor_var(seed, k=10, p=30, T=1000, lam=(0.5, 1.0), rho_L=0.8, burn=300):
+def factor_var(seed, k=10, p=30, T=1000, lam=(0.5, 1.0), rho_L=0.8, burn=300, shocks=None,
+               shock_size=10.0):
     """R65 / §2.1: VAR(1) con p series, ruido t5, latente L AR(ρ_L) que carga en X0..X_{k−1}
     (contemporáneo, carga ±U(lam)). Aristas verdaderas: X21(t−1)→X20 y X0(t−1)→X22 (fuente
     cargada en el factor). Autolazos U(0.2, 0.5).
+
+    ``shocks``: posiciones (filas de la salida) donde se suma ±``shock_size`` a la innovación
+    del latente (choques plantados del factor, R67).
 
     Devuelve (DataFrame, links verdaderos entre observadas, lista de series cargadas).
     """
@@ -248,6 +253,8 @@ def factor_var(seed, k=10, p=30, T=1000, lam=(0.5, 1.0), rho_L=0.8, burn=300):
     links[(0, 22, 1)] = 0.5
     N = T + burn
     E, eL = _t5(rng, (N, p)), _t5(rng, N)
+    for j, pos in enumerate(shocks or ()):
+        eL[burn + int(pos)] += shock_size * (1 if j % 2 == 0 else -1)
     X, L = np.zeros((N, p)), np.zeros(N)
     for t in range(1, N):
         L[t] = rho_L * L[t - 1] + eL[t]
@@ -356,3 +363,96 @@ def chain_var(seed, mode="timeseries", lag=0, c=0.7, length=12, p=30, T=1000, bu
         pa[j].add((j - 1, lag))
     df = ts_frame(X) if mode == "timeseries" else pd.DataFrame(X, columns=[f"X{i}" for i in range(p)])
     return df, pa
+
+
+# ── Caso realista de validation/11_descubrimiento.py (HR1), portado tal cual ──
+REAL32_NAMES = [
+    "precio_frijol", "precio_maiz_tortilla", "precio_carne", "precio_energia_electrica",
+    "precio_gasolina", "inflacion_subyacente", "precio_vivienda", "precio_petroleo",
+    "lluvia_norte", "lluvia_sur", "temp_norte", "temp_centro", "indice_enso",
+    "humedad_suelo", "dias_helada", "radiacion_solar",
+    "export_hortalizas", "export_manufacturas", "export_autos", "import_maiz",
+    "import_combustibles", "import_bienes_capital", "volumen_puertos", "export_carne",
+    "remesas",
+    "tc_mxn_usd", "tc_mxn_eur", "tasa_banxico", "tasa_fed", "riesgo_pais",
+    "indice_bolsa", "reservas",
+]
+REAL32_DOMAINS = {"precios": REAL32_NAMES[0:8], "clima": REAL32_NAMES[8:16],
+                  "comercio": REAL32_NAMES[16:25], "finanzas": REAL32_NAMES[25:32]}
+REAL32_PLANTED = {("lluvia_norte", "precio_frijol", 2), ("tc_mxn_usd", "export_hortalizas", 1),
+                  ("indice_enso", "import_maiz", 3)}
+REAL32_WITHIN = {("precio_petroleo", "precio_gasolina", 1), ("precio_gasolina", "inflacion_subyacente", 1),
+                 ("precio_maiz_tortilla", "precio_carne", 2), ("lluvia_norte", "humedad_suelo", 1),
+                 ("temp_norte", "dias_helada", 0), ("export_autos", "volumen_puertos", 1),
+                 ("tasa_fed", "tasa_banxico", 1), ("tasa_banxico", "tc_mxn_usd", 1),
+                 ("riesgo_pais", "tc_mxn_eur", 1), ("indice_bolsa", "reservas", 2)}
+REAL32_LATENT = ["precio_petroleo", "export_manufacturas", "tc_mxn_usd"]
+_R32_SEASONAL = ["lluvia_norte", "lluvia_sur", "temp_norte", "temp_centro", "humedad_suelo",
+                 "dias_helada", "radiacion_solar", "precio_frijol", "precio_maiz_tortilla",
+                 "precio_energia_electrica", "export_hortalizas", "export_carne"]
+_R32_TREND = ["export_hortalizas", "export_manufacturas", "export_autos", "import_maiz",
+              "import_combustibles", "import_bienes_capital", "volumen_puertos", "export_carne",
+              "remesas"]
+_R32_I1 = ["precio_carne", "precio_vivienda", "inflacion_subyacente"]
+
+
+def realistic32(seed, T=360, burn=200):
+    """``simulate`` de validation/11_descubrimiento.py: 32 series mensuales de 4 dominios, 3
+    relaciones plantadas entre dominios, 10 dentro de dominios, tendencias, estacionalidad y un
+    confusor oculto «demanda global» (AR 0.8) que mueve precio_petroleo(t),
+    export_manufacturas(t−1) y tc_mxn_usd(t)."""
+    rng = np.random.default_rng(seed)
+    names = REAL32_NAMES
+    p = len(names)
+    ix = {n: i for i, n in enumerate(names)}
+    N = T + burn
+    auto = rng.uniform(0.3, 0.7, p)
+    coef = {}
+    for (s, t, l) in REAL32_PLANTED:
+        coef[(ix[s], ix[t], l)] = 0.35
+    for (s, t, l) in REAL32_WITHIN:
+        coef[(ix[s], ix[t], l)] = rng.uniform(0.3, 0.5) * rng.choice([-1, 1])
+    L = np.zeros(N)
+    eL = rng.standard_normal(N)
+    E = rng.standard_t(6, size=(N, p)) / np.sqrt(1.5)
+    X = np.zeros((N, p))
+    month = np.arange(N) % 12
+    seas = np.zeros((N, p))
+    for nme in _R32_SEASONAL:
+        ph = rng.uniform(0, 2 * np.pi)
+        seas[:, ix[nme]] = 1.5 * np.sin(2 * np.pi * month / 12 + ph)
+    for t in range(3, N):
+        L[t] = 0.8 * L[t - 1] + eL[t]
+        x = auto * X[t - 1] + E[t]
+        for (i, j, l), c in coef.items():
+            if l == 0:
+                continue
+            x[j] += c * X[t - l, i]
+        x[ix["precio_petroleo"]] += 0.8 * L[t]
+        x[ix["export_manufacturas"]] += 0.8 * L[t - 1]
+        x[ix["tc_mxn_usd"]] += 0.8 * L[t]
+        for (i, j, l), c in coef.items():
+            if l == 0:
+                x[j] += c * x[i]
+        X[t] = x
+    X = X[burn:] + seas[burn:]
+    tt = np.arange(T)
+    for nme in _R32_TREND:
+        X[:, ix[nme]] += 0.01 * tt
+    for nme in _R32_I1:
+        X[:, ix[nme]] = np.cumsum(X[:, ix[nme]]) * 0.3
+    return pd.DataFrame(X, columns=names, index=pd.period_range("1995-01", periods=T, freq="M"))
+
+
+def gauss_pair(seed, kind, n=1000, beta=0.6, gamma=0.8, noise="gauss"):
+    """Pares de R01 (HN1/HN2): ``causa`` x → y; ``confusor`` x ← L → y; ``causa_confusor``
+    ambos. Devuelve (DataFrame con x, y; True si x → y es causal)."""
+    rng = np.random.default_rng(seed + 40_000)
+
+    def e(m):
+        return rng.standard_normal(m) if noise == "gauss" else rng.laplace(scale=1 / np.sqrt(2), size=m)
+
+    L = e(n)
+    x = e(n) + (gamma * L if kind != "causa" else 0.0)
+    y = e(n) + (beta * x if kind != "confusor" else 0.0) + (gamma * L if kind != "causa" else 0.0)
+    return pd.DataFrame({"x": x, "y": y}), kind != "confusor"

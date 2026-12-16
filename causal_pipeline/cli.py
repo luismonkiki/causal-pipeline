@@ -397,7 +397,11 @@ def discover_cmd(data_path, mode, out_dir, config_path, algorithms, n_bootstrap,
 @click.option("--seed", type=int, default=0)
 def hypotheses_cmd(data_path, mode, env_col, confirm_frac, confirm_method, out_dir, config_path,
                    n_bootstrap, n_placebo, date_col, seed):
-    """Hipótesis con ejes A/B/C y clase 1–5 (hypotheses.csv, self_loops.csv, result.json)."""
+    """Hipótesis con ejes A/B/C y clase 1–5.
+
+    Escribe hypotheses.csv (todas), hypotheses_causales.csv (clases 1 y 3), factores_comunes.csv
+    (una fila por factor), asociaciones.csv (clase 4), plan.json (qué medir después),
+    self_loops.csv y result.json (con el mapa de identificabilidad)."""
     from .discovery.ensemble import discover_kwargs_from_config
     from .hypotheses import generate_hypotheses
 
@@ -418,25 +422,21 @@ def hypotheses_cmd(data_path, mode, env_col, confirm_frac, confirm_method, out_d
     except (ValueError, KeyError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(2)
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    res.to_csv(out / "hypotheses.csv")
-    res.self_loops.to_csv(out / "self_loops.csv", index=False)
-    res.to_json(out / "result.json")
+    res.write_outputs(Path(out_dir))
     click.echo(res.summary())
     for w in res.warnings:
         click.echo(f"aviso: {w}")
 
 
 @main.command()
-@click.option("--level", type=click.Choice(["A", "B", "H", "all"]), default="A")
+@click.option("--level", type=click.Choice(["A", "B", "H", "H2", "all"]), default="A")
 @click.option("--out", "out_dir", type=click.Path(), required=True)
 @click.option("--seeds", type=int, default=None, help="Número de semillas (por defecto, el del caso)")
 @click.option("--cases", type=str, default=None, help="Casos separados por coma (p. ej. A1,A13)")
 @click.option("--strict", is_flag=True, help="Código ≠ 0 si algún caso P0 queda en FAIL o ERROR")
 @click.option("--save-snapshot", is_flag=True, help="Guarda métricas principales como snapshot")
 def bench(level, out_dir, seeds, cases, strict, save_snapshot):
-    """Banco de validación (Nivel A sintético, Nivel B datasets embebidos)."""
+    """Banco de validación (A sintético, B datasets embebidos, H escalera deprecada, H2 clases)."""
     from .benchmarks.report import run_bench
 
     code = run_bench(level=level, out_dir=Path(out_dir), seeds=seeds,

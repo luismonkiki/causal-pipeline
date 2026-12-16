@@ -186,6 +186,7 @@ class FactorModel:
     _D: np.ndarray | None = field(default=None, repr=False)
     _W: np.ndarray | None = field(default=None, repr=False)
     _loaded: np.ndarray | None = field(default=None, repr=False)
+    load_corr: np.ndarray | None = field(default=None, repr=False)  # (p, k) corr(u_i, f_m) en D
     _cache: dict = field(default_factory=dict, repr=False)
 
     @property
@@ -209,6 +210,16 @@ class FactorModel:
         keep, W = self.loadings(exclude)
         return Xz[:, keep] @ W
 
+    def innovation_scores(self, X: np.ndarray) -> np.ndarray:
+        """(T−τ, k): serie de cada factor de innovaciones en una muestra X (estandarizada), con
+        un VAR(τ) ajustado a X y las cargas validadas en D (solo series cargadas); cada columna
+        se estandariza. Descriptivo: sirve para fechar los choques del factor (R67)."""
+        if not self.available:
+            return np.zeros((max(0, len(X) - self.tau), 0))
+        U = _standardize(var_innovations(np.asarray(X, dtype=float), self.tau))
+        _, W = self.loadings(())
+        return _standardize(U @ W)
+
     def to_dict(self) -> dict:
         return {"k": self.k, "k_levels": self.k_levels, "k_ah": self.k_ah, "k_bn": self.k_bn,
                 "er_levels": self.er_levels, "k_innov": self.k_innov, "er_innov": self.er_innov,
@@ -222,6 +233,14 @@ class FactorModel:
                                "sep_ratio": SEP_RATIO, "sep_min_corr": SEP_MIN_CORR,
                                "k_max": K_MAX,
                                "min_p": FACTOR_MIN_P}}
+
+
+def _load_corr(Uz: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """(p, k): corr(u_i, f_m) con signo (la «carga» |λ| que reporta el plan de medición)."""
+    if W.shape[1] == 0:
+        return np.zeros(W.shape)
+    Fz = Uz @ W
+    return (Uz.T @ Fz) / (len(Uz) * np.maximum(Fz.std(0), 1e-12))
 
 
 def _loaded_mask(Uz: np.ndarray, W: np.ndarray) -> np.ndarray:
@@ -297,6 +316,7 @@ def estimate_factors(Dz: np.ndarray, names: list[str], tau: int, *, timeseries: 
         fm.used_factors = list(range(1, fm.k_innov + 1))
         fm._W, fm.k = Vu[:, :fm.k_innov], fm.k_innov
         fm._loaded = _loaded_mask(Uz, fm._W)
+        fm.load_corr = _load_corr(Uz, fm._W)
         fm.reason = "sin guardia (solo diagnóstico)"
         return fm
     fm.k_innov = k_u if np.isfinite(er_u) and er_u > innov_ratio_min else 0
@@ -317,6 +337,7 @@ def estimate_factors(Dz: np.ndarray, names: list[str], tau: int, *, timeseries: 
     fm.used_factors = [j + 1 for j in keep_f]
     fm._W = Vu[:, keep_f]
     fm._loaded = _loaded_mask(Uz, fm._W)
+    fm.load_corr = _load_corr(Uz, fm._W)
     fm.k = len(keep_f)
     skipped = "; ".join(
         f"factor {o['factor']} saltado: "

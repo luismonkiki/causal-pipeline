@@ -929,3 +929,223 @@ def test_reverse_granger_equivalence(monkeypatch):
     r = tv / np.sqrt(tv ** 2 + df_res)
     p = 2 * stats.norm.sf(abs(np.arctanh(r)) * np.sqrt(len(y) - Z.shape[1] - 3))
     assert a.reverse_granger_p == pytest.approx(p, abs=1e-8)
+
+
+# ── Iteración 8b: R66 (mapa de identificabilidad) ────────
+
+def _ar_frame(seed, p=5, T=600, noise="gauss", scale_col=None, break_at=None, factor=3.0):
+    rng = np.random.default_rng(seed)
+    E = rng.standard_normal((T + 100, p)) if noise == "gauss" else \
+        (rng.laplace(size=(T + 100, p)) if noise == "laplace" else rng.standard_t(5, size=(T + 100, p)))
+    if scale_col is not None:
+        E[100 + break_at:, scale_col] *= factor
+    X = np.zeros_like(E)
+    for t in range(1, len(E)):
+        X[t] = 0.5 * X[t - 1] + E[t]
+        X[t, 1] += 0.4 * X[t - 1, 0]
+    return hgen.ts_frame(X[100:])
+
+
+def _fake_rows(df, extra=()):
+    rows = [(c, c, 1, "-->") for c in df.columns] + [("X0", "X1", 1, "-->")]
+    return rows + list(extra)
+
+
+def test_id_map_gauss(monkeypatch):
+    """Datos gaussianos ⇒ F2 «no disponible»; el mismo diseño con Laplace ⇒ «disponible»."""
+    for noise, expected in (("gauss", "no disponible"), ("laplace", "disponible")):
+        df = _ar_frame(1, noise=noise)
+        _fake_discover(monkeypatch, _fake_rows(df), tau_max=1)
+        r = generate_hypotheses(df, mode="timeseries", n_placebo=9)
+        assert r.id_map["F2"]["estado"] == expected, (noise, r.id_map["F2"])
+        assert set(r.id_map["fuentes"]) == {f"F{i}" for i in range(1, 10)}
+        assert all(r.id_map[f]["estado"] == "no evaluada" for f in ("F6", "F7", "F8", "F9"))
+        assert r.id_map["F5"]["estado"] == "no evaluada"
+        assert r.id_map["F4"]["estado"] == "no disponible"
+    assert "Mapa de identificabilidad" in r.summary()
+
+
+def test_id_map_factor(monkeypatch):
+    """DGP con k = 10 ⇒ F1 «disponible» con k̂ = 1; sin factor ⇒ «no disponible»."""
+    df, links, loaded = hgen.factor_var(1, k=10)
+    _fake_discover(monkeypatch, [(f"X{i}", f"X{i}", 1, "-->") for i in range(30)]
+                   + [("X21", "X20", 1, "-->")])
+    r = generate_hypotheses(df, mode="timeseries", n_placebo=9)
+    assert r.id_map["F1"]["estado"] == "disponible" and r.id_map["F1"]["k"] == 1
+    df0 = hgen.ar1_independent(1, p=30, T=1000)
+    r0 = generate_hypotheses(df0, mode="timeseries", n_placebo=9)
+    assert r0.id_map["F1"]["estado"] == "no disponible" and r0.id_map["F1"]["k"] == 0
+    r2 = generate_hypotheses(df, mode="timeseries", n_placebo=9, factors=False)
+    assert r2.id_map["F1"]["estado"] == "no evaluada"
+
+
+def test_id_map_break(monkeypatch):
+    """Quiebre de la varianza de X2 (×3 desde 0.6·T) ⇒ F3 «disponible» con la fecha ± 10 % de T;
+    sin quiebre ⇒ «no disponible»."""
+    T, at = 600, 360
+    df = _ar_frame(2, T=T, noise="t5", scale_col=2, break_at=at)
+    _fake_discover(monkeypatch, _fake_rows(df), tau_max=1)
+    r = generate_hypotheses(df, mode="timeseries", n_placebo=9)
+    f3 = r.id_map["F3"]
+    assert f3["estado"] == "disponible" and "X2" in f3["series"], f3
+    pos = list(map(str, df.index)).index(f3["series"]["X2"])
+    assert abs(pos - at) <= 0.1 * T, (pos, at)
+    r0 = generate_hypotheses(_ar_frame(2, T=T, noise="t5"), mode="timeseries", n_placebo=9)
+    assert r0.id_map["F3"]["estado"] == "no disponible"
+    # el mapa nunca cambia la clase: es descriptivo
+    assert set(r.hypotheses.clase) <= {1, 2, 3, 4, 5}
+
+
+def test_cusum_kappa_size():
+    """CUSUM de cuadrados corregido por curtosis: Laplace sin quiebre ⇒ quiebre falso ≤ 0.05
+    (la versión sin corregir rechaza mucho más) y detecta un quiebre ×3 de la varianza."""
+    from causal_pipeline.idmap import cusum_sq_kappa
+    rng = np.random.default_rng(0)
+    R = 400
+    res = [cusum_sq_kappa(rng.laplace(size=500)) for _ in range(R)]
+    size = np.mean([o["p"] < 0.05 for o in res])
+    size_it = np.mean([o["p_it"] < 0.05 for o in res])
+    assert size <= 0.05, size
+    assert size_it >= 0.2, size_it        # sin la corrección (Inclán–Tiao): ~0.35
+    det = []
+    for _ in range(100):
+        e = rng.standard_t(5, size=500)
+        e[300:] *= np.sqrt(3)
+        o = cusum_sq_kappa(e)
+        det.append(o["p"] < 0.05 and abs(o["k"] - 300) <= 50)
+    assert np.mean(det) >= 0.8
+
+
+# ── Iteración 8b: R67 (qué medir después) ────────────────
+
+def test_plan_k2(monkeypatch, tmp_path):
+    """Latente con k = 2 (caso ``hidden``, p = 5: F1 no estimable) ⇒ la espuria Xa(t−1) → Xb
+    queda en la clase 3 y su plan contiene RV, «entorno» y un n_r finito."""
+    import json
+    df, links, (a, b) = hgen.var_hidden(0, T=1000, noise="gauss")
+    rows = [(f"X{i}", f"X{j}", l, "-->") for (i, j, l) in links]
+    rows.append((f"X{a}", f"X{b}", 1, "-->"))
+    _fake_discover(monkeypatch, rows, tau_max=3)
+    r = generate_hypotheses(df, mode="timeseries", n_placebo=9)
+    h = r.hypotheses
+    sp = h[(h.source == f"X{a}") & (h.target == f"X{b}") & (h.lag == 1)].iloc[0]
+    assert sp.clase == 3, sp[["eje_A", "eje_B", "eje_C"]].tolist()
+    assert "RV" in sp.plan_medicion and "entorno" in sp.plan_medicion.lower()
+    acts = [x for x in r.plan["hipotesis"] if (x["source"], x["target"], x["lag"]) == (f"X{a}", f"X{b}", 1)]
+    ent = [x for x in acts[0]["acciones"] if x["tipo"] == "entorno"][0]
+    assert ent["n_r"] is not None and np.isfinite(ent["n_r"]) and ent["n_r"] > 0
+    per = [x for x in acts[0]["acciones"] if x["tipo"] == "perfil_confusor"][0]
+    assert per["rv"] == pytest.approx(sp.rv)
+    paths = r.write_outputs(tmp_path)
+    doc = json.loads(paths["plan.json"].read_text())
+    assert doc["schema"] == "plan-1.0" and len(doc["hipotesis"]) == int(h.clase.isin([1, 2, 3]).sum())
+    assert (h[h.clase.isin([4, 5])].plan_medicion == "").all()
+
+
+def test_plan_factor_dates(monkeypatch, tmp_path):
+    """Choques plantados en el latente en 3 fechas ⇒ las 3 aparecen en plan.json (huella del
+    factor, |f_t| > 3σ) y en factores_comunes.csv."""
+    import json
+    pos = [150, 520, 830]
+    df, links, loaded = hgen.factor_var(2, k=10, shocks=pos)
+    rows = [(f"X{i}", f"X{j}", 1, "-->") for i in loaded[:4] for j in loaded[:4] if i != j]
+    rows += [("X21", "X20", 1, "-->"), ("X0", "X22", 1, "-->")]
+    rows += [(f"X{i}", f"X{i}", 1, "-->") for i in range(30)]
+    _fake_discover(monkeypatch, rows)
+    doms = {"cargadas": [f"X{i}" for i in loaded], "resto": [f"X{i}" for i in range(10, 30)]}
+    r = generate_hypotheses(df, mode="timeseries", n_placebo=9, domains=doms)
+    paths = r.write_outputs(tmp_path)
+    doc = json.loads(paths["plan.json"].read_text())
+    assert len(doc["factores"]) >= 1
+    dates = {c["fecha"] for fp in doc["factores"] for c in fp["choques"]}
+    planted = {str(df.index[p]) for p in pos}
+    assert planted <= dates, (planted, dates)
+    fp = doc["factores"][0]
+    assert fp["dominio_principal"] == "cargadas"
+    assert len({n for n, _ in fp["series_cargadas"]} & {f"X{i}" for i in loaded}) >= 8
+    ft = pd.read_csv(paths["factores_comunes.csv"])
+    assert len(ft) == len(doc["factores"]) and all(d in ft.choques.iloc[0] for d in planted)
+    # una relación de la clase 2 la explica el factor
+    h = r.hypotheses
+    if (h.clase == 2).any():
+        assert ft.n_aristas.sum() == int((h.clase == 2).sum())
+        assert h[h.clase == 2].plan_medicion.str.contains("Huella del factor").all()
+
+
+# ── Iteración 8b: R64′ (supuestos, ejes y salidas) ───────
+
+def test_columns_supuestos(monkeypatch, tmp_path):
+    """Columnas ``supuestos``, ``ejes``, ``clase`` y ``plan_medicion``; tokens según clase y base
+    (REDISENO_SECCION8 §8.4) y salidas separadas por clase."""
+    for c in ("supuestos", "ejes", "clase", "plan_medicion"):
+        assert c in hyp.HYP_COLUMNS
+    df, links, loaded = hgen.factor_var(1, k=10)
+    rows = [(f"X{i}", f"X{j}", 1, "-->") for i in loaded[:5] for j in loaded[:5] if i != j]
+    rows += [("X21", "X20", 1, "-->"), ("X0", "X22", 1, "-->"), ("X25", "X26", 0, "---")]
+    rows += [(f"X{i}", f"X{i}", 1, "-->") for i in range(30)]
+    _fake_discover(monkeypatch, rows)
+    r = generate_hypotheses(df, mode="timeseries", n_placebo=9)
+    h = r.hypotheses
+    assert (h.ejes == "A=" + h.eje_A + ";B=" + h.eje_B + ";C=" + h.eje_C).all()
+    c1 = h[h.clase == 1]
+    assert len(c1) >= 1
+    for s in c1.supuestos:
+        toks = dict(t.split("=", 1) if "=" in t else (t, "") for t in s.split(";"))
+        assert toks["markov"] == "nv"
+        assert any(k.startswith("sin_confusor_dado[factor_estatico_pervasivo]") for k in toks)
+        assert "escala_muestreo" in toks and "mecanismo_estable" in toks and "solapamiento" in toks
+        assert "confusor_no_descartado" not in toks
+    c2 = h[h.clase == 2]
+    assert len(c2) and c2.supuestos.str.contains("senal=factor_absorbe").all()
+    assert c2.supuestos.str.contains("alternativas=").all()
+    for s in h[h.clase == 5].supuestos:
+        assert s.startswith("ninguno")
+    h0 = generate_hypotheses(df, mode="timeseries", n_placebo=9, factors=False).hypotheses
+    c3 = h0[h0.clase == 3]
+    assert len(c3) and c3.supuestos.str.contains("confusor_no_descartado").all()
+    assert not c3.supuestos.str.contains("sin_confusor").any()
+    assert c3.supuestos.str.contains("escala_muestreo").all()    # base tiempo
+    assert not h0[h0.clase == 4].supuestos.str.contains("escala_muestreo").any()
+    paths = r.write_outputs(tmp_path)
+    cau = pd.read_csv(paths["hypotheses_causales.csv"])
+    aso = pd.read_csv(paths["asociaciones.csv"])
+    assert set(cau.clase) <= {1, 3} and len(cau) == int(h.clase.isin([1, 3]).sum())
+    assert set(aso.clase) <= {4} and len(aso) == int((h.clase == 4).sum())
+    ft = pd.read_csv(paths["factores_comunes.csv"])
+    assert len(ft) == r.config["factors"]["k"]
+    s = r.summary()
+    assert "Lista corta" in s and "Clase 1" in s and "Factores comunes descubiertos" in s
+
+
+def test_readme_que_promete():
+    from pathlib import Path
+    txt = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "Qué promete" in txt
+    sec = txt[txt.index("Qué promete"):]
+    assert "Lo que sigue siendo imposible" in sec or "imposible" in sec
+
+
+def test_factor_positivity_guard():
+    """8b (§8.3.8): si la exclusión de t y de sus descendientes contemporáneos deja F(t) como
+    combinación de s y de otra serie de Z, s queda determinada por Z ∪ F (R² ≈ 1): el diseño
+    con factores no informa ⇒ ``dep_p_factores`` = NaN (antes era ruido numérico y podía dar
+    una falsa clase 1)."""
+    df, links, loaded = hgen.factor_var(0, k=10)
+    X = (df - df.mean()) / df.std()
+    Xd, Xc = X.iloc[:500].to_numpy(), X.iloc[500:].to_numpy()
+    names = list(df.columns)
+    fm = F.estimate_factors(Xd, names, TAU)
+    assert fm.k == 1
+    s, t = 8, 5
+    parents = {i: {(i, 1)} for i in range(30)}
+    parents[t] |= {(4, 0)}
+    for c in loaded:
+        if c not in (4, 5, 8):
+            parents[c] |= {(t, 0)}
+    out = hyp._axis_inputs(Xc, Xd, fm, names, s, t, 0, parents, "timeseries", TAU)
+    assert out["_r2_sZF"] >= hyp.POSITIVITY_R2
+    assert np.isnan(out["dep_p_factores"]) and out.get("_fac_positivity") and not out["_fac_ok"]
+    # control: sin esos descendientes, el diseño con factores sí se evalúa
+    out2 = hyp._axis_inputs(Xc, Xd, fm, names, s, t, 0, {i: {(i, 1)} for i in range(30)},
+                            "timeseries", TAU)
+    assert np.isfinite(out2["dep_p_factores"]) and out2["_fac_ok"]

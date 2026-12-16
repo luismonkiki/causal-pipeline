@@ -540,6 +540,85 @@ Scripts y salidas: `runs/it8a_fix/`. Los escenarios «teo» son el DGP del teór
   cargas dinámicas cuando se aborde la alineación por rezago del teórico. Con k = 10 dinámico
   el paquete deja ahora 0.12 de espurias en clases 1/3.
 
+### Iteración 8b (rediseño: R66, R67, R64′, banco H2)
+
+Especificación: `work/theory/REDISENO_PIPELINE.md` §1.2–1.3, §3, §4.4–4.5, §5 (E0, E7, E8),
+§5.1 (R64′, R66, R67), §6 (H2) y `REDISENO_SECCION8.md` (auditoría de supuestos).
+
+**Qué cambió.**
+
+- **R66 (E0, `causal_pipeline/idmap.py`).** `result.id_map` (esquema `id_map-1.0`) y un bloque
+  en `summary()`: F1–F9 con estado `disponible` / `no disponible` / `no evaluada` y razón.
+  F1 = factor (k̂ de R65 y su guardia); F2 = no gaussianidad; F3 = quiebre; F4 = entornos
+  (solo `disponible` si el usuario dio columna de entorno o de unidad; los entornos
+  automáticos por tiempo no cuentan); F5 = anclas: **no evaluada** («P1, R71»; la API no
+  admite anclas exógenas declaradas; se menciona el tier 0 del prior si existe); F6–F9 =
+  no evaluada (P2). Raíz unitaria y estacionalidad se copian de los diagnósticos existentes.
+  - **F2.** Residuos de cada variable sobre las demás y τ rezagos (mismo instante y pasado),
+    calculados a la vez con la inversa de la matriz de Gram (idéntico a 30 `lstsq`, 10× más
+    rápido). IC bootstrap **normal** (B = 200) de asimetría y curtosis en exceso, nivel
+    1 − 0.05/(2p) (Bonferroni sobre variables y los dos momentos). `disponible` si algún IC
+    excluye 0. Medido: gaussiano, falsa detección 0.02 por corrida; Laplace n = 500, 0.64 por
+    variable.
+  - **F3.** CUSUM de cuadrados de Inclán–Tiao con la corrección por curtosis κ₁
+    (Sansó, Aragó y Carrión 2004): B_k = (C_k − (k/T)C_T)/√(T(η̂₄ − σ̂⁴)), p de la
+    distribución de Kolmogorov (`kstwobign`), sobre residuos AR(τ) de cada serie, con un recorte
+    del 5 % en cada extremo para la fecha y Bonferroni entre series. Tamaño medido (Laplace,
+    sin quiebre): 0.014 (T = 300) y 0.032 (T = 500) frente a 0.31/0.39 sin corrección;
+    gaussiano 0.052. Potencia (varianza ×3 en t = 300): 0.965; fecha a ±50 en 0.945. En modo
+    tabular F3 es `no evaluada`.
+  - **Desviación:** el mapa se calcula sobre la muestra completa transformada (D ∪ C), no solo
+    sobre D. Es descriptivo: no entra en ninguna prueba ni en la clase.
+- **R67 (E7, `causal_pipeline/plan.py`).** Columna `plan_medicion` (clases 1–3) y `plan.json`
+  (esquema `plan-1.0`, escrito por la CLI junto a `hypotheses.csv`). Puntos implementados:
+  (1) perfil del confusor con RV y comparación con la covariable de referencia (nueva
+  columna `k_bench`: cuántas veces más fuerte que la referencia tendría que ser el confusor
+  para anular el efecto; bisección sobre las cotas de Cinelli–Hazlett; sin puntajes de
+  factor); (2) huella del factor: series con |carga| > 0.3 (correlación entre puntaje e
+  innovación), fechas de los 5 mayores choques |f_t| > 3σ y, si se pasa `domains`,
+  correlación media con cada dominio; (4) entorno con
+  n_r = 2(z₀.₉₇₅ + z₀.₈)² σ²_β/Δβ², Δβ = |β|(1 − 1/ρ_v), ρ_v = 2, σ²_β = n·se²;
+  (6) panel. Los puntos 3 y 5 solo como texto cuando aplican (5: si hay tier 0). Las aristas
+  de clase 2 se asignan al factor que más carga en ambos extremos (`aristas_explicadas`).
+- **R64′.** Columnas nuevas `ejes`, `k_bench`, `supuestos`, `plan_medicion`. Salidas
+  separadas `hypotheses_causales.csv` (clases 1 y 3), `factores_comunes.csv` (una fila por
+  factor), `asociaciones.csv` (clase 4) mediante `HypothesisResult.write_outputs()`; lista corta
+  de §4.5 en `summary()`. README: sección «Qué promete y qué no».
+  - **`supuestos`.** Fichas por fila según §8.4 (`markov`, `fidelidad`, `aciclico_contemp`,
+    `sin_confusor_dado[…]`, `ruido_blanco` (Ljung–Box), `linealidad` (RESET),
+    `estacionariedad`, `mecanismo_estable` (clase 1, series), `solapamiento`, `sin_seleccion`
+    (> 20 % de ceros), `sin_error_medicion`, `escala_muestreo`, `alternativas`). **Desviación:**
+    los avisos (`ruido_blanco=falla`, `linealidad=falla`…) **no cambian la clase** (§8.5 punto
+    1 queda pendiente para el teórico); solo se imprimen.
+- **Guardia de positividad (nueva, §8.3.8).** Si el R² de s sobre Z ∪ F(t) es ≥ 0.99,
+  `dep_p_factores` = NaN y bandera `sin_solapamiento_factores`: el diseño con factores no
+  informa. Motivo: en HF1 la exclusión de t y sus descendientes contemporáneos podía dejar
+  F(t) igual a una combinación de s y otra columna de Z; su p era ruido numérico y daba clase 1
+  espuria (X8 → X5). `test_factor_positivity_guard`.
+- `sensitivity.partial_r2_bounds` devuelve NaN cuando el R² parcial de la referencia es ≥ 1
+  (antes `ZeroDivisionError` en HF1).
+- `generate_hypotheses(..., domains=None)`: solo descriptivo (huella del factor por dominio).
+
+**Banco H2 (`causal-pipeline bench --level H2`, `benchmarks/level_h2.py`).**
+
+- P0: HF1, HF2, HF3, HN2, HR1 y H10′. Registrados como `SKIP` con su motivo: HN1 (R68), HB1 y
+  HB2 (R69), HP1 (R70), HA1 (R71).
+- **H10′ (regla de Luis).** Agrupa las aristas de H2 y las de H1–H9 (las corre si no están en
+  memoria). Si la clase 1 tiene < 5 relaciones en total ⇒ `NO_EVALUABLE`, que es estado
+  bloqueante: `--strict` sale con código ≠ 0 e imprime «BLOQUEA (--strict)». Con ≥ 5:
+  precisión de la clase 1 ≥ 0.90 y fracción de espurias por latente que caen en la clase 1
+  ≤ 0.10. Nunca un NaN que pase (`test_h10p_no_evaluable_blocks_strict`).
+- **Desviaciones de ejecución (para caber en ~25 min con 2 núcleos):** `latent_check=False` y
+  `split_halves=False` (solo afectan columnas informativas o deprecadas); `n_bootstrap` = 20
+  (5 con p ≥ 30); 2 procesos (`CAUSAL_H2_WORKERS`).
+- **Interpretaciones de §6:** HF2 usa el generador `hub_var` de 8a con su rezago por defecto (1); §6 no
+  fija el rezago y el rezago 0 ya lo cubre `test_factor_hub_guard`; HF1 exige el factor con ≥ 8 de 10
+  cargadas en 5/5 semillas; HN2 = pares gaussianos (confusor, causa directa, cadena) más el SCM
+  tabular p = 30 gaussiano con latentes 0.15; HR1 = `realistic32` (port verificado de
+  `validation/11_descubrimiento.py`, semillas 0–1 × configuraciones A/B/C = 6 corridas, con
+  `domains`); «ninguna espuria del latente entre las 5 primeras de la clase 1».
+- Cifras: ver `runs/it8b/benchH2/report.md` y `work/iter/coder_08b.md`. {H2_DESV}
+
 ## 3. Claves eliminadas de `configs/default.yaml` por no implementadas (R26b)
 
 - `estimand.horizon`, `estimand.target`, `estimand.population` (solo se mostraban).

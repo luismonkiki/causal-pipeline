@@ -20,7 +20,7 @@ import numpy as np
 from scipy import stats
 
 __all__ = ["robustness_value", "partial_r2_bounds", "adjusted_estimate", "adjusted_se",
-           "partial_r2_from_t", "ols_t", "edge_sensitivity"]
+           "partial_r2_from_t", "ols_t", "edge_sensitivity", "k_to_nullify"]
 
 
 def robustness_value(t: float, dof: int, q: float = 1.0, alpha: float | None = None) -> float:
@@ -43,6 +43,8 @@ def partial_r2_bounds(r2dxj_x: float, r2yxj_dx: float, kd: float = 1.0,
                       ky: float | None = None) -> tuple[float, float]:
     """(r2dz_x, r2yz_dx) de un confusor kd/ky veces tan fuerte como X_j."""
     ky = kd if ky is None else ky
+    if not (0 <= r2dxj_x < 1 and 0 <= r2yxj_dx < 1):
+        return float("nan"), float("nan")
     r2dz = kd * r2dxj_x / (1 - r2dxj_x)
     if r2dz >= 1:
         return float("nan"), float("nan")
@@ -85,6 +87,36 @@ def ols_t(y: np.ndarray, M: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndar
     return beta[1:], se[1:], t[1:], dof
 
 
+def k_to_nullify(beta: float, se: float, dof: int, r2dxj_x: float, r2yxj_dx: float,
+                 k_cap: float = 100.0) -> float:
+    """Menor k tal que un confusor «k veces tan fuerte como X_j» (kd = ky = k) lleva la
+    estimación ajustada a 0 (R67, punto 1: «k veces más fuerte que {bench_var}»).
+
+    Bisección sobre k ∈ (0, k_max), con k_max = min(``k_cap``, (1 − R²)/R²) (fuera de ese
+    rango la cota no existe). Devuelve ``inf`` si ni con k_max se anula.
+    """
+    if not (np.isfinite(beta) and np.isfinite(se) and se > 0 and 0 < r2dxj_x < 1 and 0 < r2yxj_dx < 1):
+        return float("inf")
+    kmax = min(k_cap, (1 - r2dxj_x) / r2dxj_x * 0.999)
+
+    def adj(k: float) -> float:
+        r2dz, r2yz = partial_r2_bounds(r2dxj_x, r2yxj_dx, k, k)
+        if not (np.isfinite(r2dz) and np.isfinite(r2yz)) or r2yz >= 1 or r2dz >= 1:
+            return -1.0
+        return abs(beta) - _bias(se, dof, r2dz, r2yz)
+
+    if adj(kmax) > 0:
+        return float("inf")
+    lo, hi = 0.0, kmax
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if adj(mid) > 0:
+            lo = mid
+        else:
+            hi = mid
+    return float(hi)
+
+
 def edge_sensitivity(y: np.ndarray, x: np.ndarray, Z: np.ndarray, bench_cols: list[int],
                      bench_names: list[str], alpha: float = 0.05) -> dict:
     """R54 por arista. y, x se estandarizan dentro de las filas del diseño.
@@ -93,7 +125,8 @@ def edge_sensitivity(y: np.ndarray, x: np.ndarray, Z: np.ndarray, bench_cols: li
     propios de s ni de t). La referencia es la de mayor R² parcial con s dado el resto de Z.
     """
     out = {"rv": np.nan, "rv_a05": np.nan, "bench_var": "ninguna", "effect_adj_k1": np.nan,
-           "t_adj_k1": np.nan, "robust_k1": False}
+           "t_adj_k1": np.nan, "robust_k1": False, "k_bench": np.nan, "_beta_std": np.nan,
+           "_se_std": np.nan, "_n_design": len(y)}
     sy, sx = y.std(), x.std()
     if sy == 0 or sx == 0:
         return out
@@ -102,6 +135,7 @@ def edge_sensitivity(y: np.ndarray, x: np.ndarray, Z: np.ndarray, bench_cols: li
     beta, se, t, dof = ols_t(ys, M)
     if dof < 3 or not np.isfinite(t[0]):
         return out
+    out["_beta_std"], out["_se_std"] = float(beta[0]), float(se[0])
     out["rv"] = robustness_value(t[0], dof)
     out["rv_a05"] = robustness_value(t[0], dof, alpha=alpha)
     if not bench_cols:
@@ -116,6 +150,7 @@ def edge_sensitivity(y: np.ndarray, x: np.ndarray, Z: np.ndarray, bench_cols: li
     r2dxj = float(r2d[jj])
     r2yxj = partial_r2_from_t(t[1 + j], dof)
     out["bench_var"] = bench_names[jj]
+    out["k_bench"] = k_to_nullify(beta[0], se[0], dof, r2dxj, r2yxj)
     r2dz, r2yz = partial_r2_bounds(r2dxj, r2yxj, 1.0, 1.0)
     if not (np.isfinite(r2dz) and np.isfinite(r2yz)) or r2yz >= 1:
         out.update(effect_adj_k1=0.0, t_adj_k1=0.0, robust_k1=False)

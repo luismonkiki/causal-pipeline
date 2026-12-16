@@ -14,13 +14,14 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 
-from . import level_a, level_b, level_h
+from . import level_a, level_b, level_h, level_h2
 from .level_a import CaseResult
 
 logger = logging.getLogger("causal_pipeline.benchmarks")
 
 COLUMNS = ["level", "case", "seed", "metric", "value", "threshold", "comparator", "status",
            "baseline_best", "baseline_value", "runtime_s", "notes", "p0"]
+BLOCKING = ["FAIL", "ERROR", "NO_EVALUABLE"]
 SNAPSHOT_PATH = Path(__file__).resolve().parent / "snapshot.json"
 SNAPSHOT_TOL = 0.05
 PACKAGES = ["numpy", "pandas", "scipy", "scikit-learn", "causal-learn", "lingam", "tigramite",
@@ -41,9 +42,13 @@ def run_cases(level: str, cases: Sequence[str] | None = None, seeds: int | None 
         registry.update({k: (v, level_a.DEFAULT_SEEDS.get(k, 5)) for k, v in level_a.CASES.items()})
     if level in ("B", "all"):
         registry.update({k: (v, level_b.DEFAULT_SEEDS.get(k, 1)) for k, v in level_b.CASES.items()})
-    if level in ("H", "all"):
+    if level in ("H", "H2", "all"):
         level_h.EDGES.clear()
+    if level in ("H", "all"):
         registry.update({k: (v, level_h.DEFAULT_SEEDS.get(k, 5)) for k, v in level_h.CASES.items()})
+    if level in ("H2", "all"):
+        level_h2.EDGES2.clear()
+        registry.update({k: (v, level_h2.DEFAULT_SEEDS.get(k, 5)) for k, v in level_h2.CASES.items()})
     if cases:
         unknown = set(cases) - set(registry)
         if unknown:
@@ -63,7 +68,7 @@ def run_cases(level: str, cases: Sequence[str] | None = None, seeds: int | None 
                 rows.append(row)
         except Exception as exc:  # el banco nunca aborta: el caso queda en ERROR
             logger.warning("Caso %s: %s", name, exc)
-            rows.append({"level": name[0], "case": name, "seed": "", "metric": "-", "value": np.nan,
+            rows.append({"level": "H2" if name in level_h2.CASES else name[0], "case": name, "seed": "", "metric": "-", "value": np.nan,
                          "threshold": np.nan, "comparator": "", "status": "ERROR", "baseline_best": "",
                          "baseline_value": np.nan, "runtime_s": round(time.perf_counter() - t0, 2),
                          "notes": f"{type(exc).__name__}: {exc} | " +
@@ -103,10 +108,10 @@ def write_report(df: pd.DataFrame, out_dir: Path) -> None:
     """Escribe ``results.csv`` y ``report.md`` (empieza por «Dónde falla»)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     df[COLUMNS].to_csv(out_dir / "results.csv", index=False)
-    bad = df[df.status.isin(["FAIL", "ROJO", "ERROR"])]
+    bad = df[df.status.isin(BLOCKING + ["ROJO"])]
     lines = ["# Reporte del banco de validación", "", "## Dónde falla", ""]
     if bad.empty:
-        lines.append("Ningún caso en FAIL, ROJO o ERROR.")
+        lines.append("Ningún caso en FAIL, ROJO, ERROR o NO_EVALUABLE.")
     else:
         lines += ["| Caso | Métrica | Valor | Umbral | Estado | P0 | Nota de diagnóstico |",
                   "|---|---|---|---|---|---|---|"]
@@ -139,6 +144,14 @@ def write_report(df: pd.DataFrame, out_dir: Path) -> None:
                   "| Escenario | Nivel | Precisión | Aristas |", "|---|---|---|---|"]
         for r in pt.itertuples(index=False):
             lines.append(f"| {r.group} | {r.level} | {r.precision:.2f} | {r.n} |")
+    ct = level_h2.class_table()
+    if "H2" in set(df.level) and not ct.empty:
+        lines += ["", "## Nivel H2: aristas por clase y caso", "",
+                  "Precisión = fracción de aristas verdaderas (en series, con el rezago exacto); "
+                  "latentes = espurias por un confusor plantado.", "",
+                  "| Caso | Clase | Precisión | Aristas | Latentes |", "|---|---|---|---|---|"]
+        for r in ct.itertuples(index=False):
+            lines.append(f"| {r.case} | {r.clase} | {r.precision:.2f} | {r.n} | {int(r.latentes)} |")
     lines += ["", "## Versiones", ""] + [f"- {k}: {v}" for k, v in _versions().items()]
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -156,6 +169,11 @@ def run_bench(level: str, out_dir: Path, seeds: int | None = None, cases: Sequen
         prev = json.loads(snapshot_path.read_text()) if snapshot_path.exists() else {}
         prev.update(snapshot_metrics(df))
         snapshot_path.write_text(json.dumps(prev, indent=2, sort_keys=True))
-    if strict and (df.p0 & df.status.isin(["FAIL", "ERROR"])).any():
+    block = df[df.p0.astype(bool) & df.status.isin(BLOCKING)]
+    if strict and len(block):
+        import sys
+        for r in block.itertuples(index=False):
+            print(f"BLOQUEA (--strict): {r.case} {r.metric} = {r.value:.4g} [{r.status}] "
+                  f"{str(r.notes)[:200]}", file=sys.stderr)
         return 1
     return 0

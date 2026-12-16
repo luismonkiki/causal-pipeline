@@ -190,6 +190,48 @@ Recomendaciones:
 - Las autodependencias X(t−1)→X(t) son filas de la tabla (`source == target`); excluya esas
   filas si solo le interesan las relaciones cruzadas.
 
+### Qué promete y qué no
+
+`generate_hypotheses` no demuestra causalidad. Ordena relaciones candidatas según **qué parte
+está identificada y bajo qué supuesto**, y para cada una dice qué haría falta medir para
+resolverla. Cada clase es una afirmación **condicional**: si el supuesto que lleva escrito en su
+fila (columna `supuestos`) es falso, la afirmación cae.
+
+| Clase | Cuándo sale | Qué le permite decir | Qué NO le permite decir |
+|---|---|---|---|
+| **1. Causal bajo un supuesto nombrado** | La dependencia se replica en datos nuevos, hay una base para la dirección (rezago, no gaussianidad, v-estructura o conocimiento previo) **y** una prueba positiva descarta la confusión. En esta versión la única prueba disponible es el ajuste por factores pervasivos (F1) | «*Si* el confusor es un factor estático que mueve a muchas series (≥ 4) y los factores lo capturan, *entonces* s causa t con este efecto» | Que el supuesto se cumpla. El pipeline solo lo comprueba en parte: no verifica cuántas series carga el confusor ni que actúe sin rezagos. Con un confusor que carga en pocas series, con cargas rezagadas o con una cadena de series observadas que la guardia no detecta, una relación espuria **puede** quedar en la clase 1. Tampoco garantiza el rezago exacto si los datos están agregados en el tiempo |
+| **2. Factor común descubierto** | La dependencia se replica sin factores y desaparece al ajustar por ellos | «s y t comparten una causa común no medida; esa causa también mueve a {series}; sus choques grandes fueron en {fechas}» (ver `factores_comunes.csv`) | Qué es el factor (eso lo interpreta usted). Tampoco descarta del todo otras explicaciones: una no linealidad, un hub observado no detectado o una selección de la muestra pueden imitar la señal (la fila las lista en `alternativas`) |
+| **3. Candidata, no distinguible de confusión** | La dependencia dirigida se replica, pero ninguna prueba disponible descarta un confusor | «Hay dependencia dirigida replicada; un confusor que explique ≥ RV de la varianza residual de s y de t la anularía; para resolverla, mida {plan}» | Nada causal. Es la clase esperable para la mayoría de las relaciones reales cuando no hay muchas series afectadas por el mismo confusor |
+| **4. Asociación sin dirección** | La dependencia se replica pero no hay base para la dirección | «s y t dependen una vez descontados los controles» | Dirección ni causa. El orden `source`/`target` de estas filas es arbitrario |
+| **5. Artefacto o no replicada** | No se replica, o es determinista, estacional o contradice el conocimiento previo | Nada | — |
+
+**Lo que sigue siendo imposible.** Ningún método distingue, solo con datos observacionales, una
+causa directa de un confusor que (i) es estacionario, (ii) tiene ruido gaussiano, (iii) afecta a
+pocas variables (2 o 3) y (iv) no cambia de régimen: existe un modelo sin confusor que produce
+exactamente los mismos datos. El pipeline no lo resuelve; lo **declara**: esas relaciones quedan
+en la clase 3 con su valor de robustez y un plan de medición. En simulación, con un confusor que
+carga en 2 series el factor no se puede estimar y la espuria sobrevive; con 4 o más, sí.
+
+Qué más entrega para leer las clases:
+
+- `res.id_map` (mapa de identificabilidad, E0): para cada fuente de identificación F1–F9, si
+  está *disponible*, *no disponible* o *no evaluada* en estos datos, y por qué (factor
+  pervasivo y k̂; no gaussianidad de los residuos con IC bootstrap; quiebres de varianza con el
+  CUSUM de cuadrados corregido por curtosis, con su fecha; entornos o unidades declarados).
+  Es descriptivo: no cambia ninguna clase.
+- `supuestos` (por fila): los supuestos que usa esa fila según su clase y su base de dirección,
+  con su estado: `ok`, `aviso(...)` (una comprobación barata encontró un problema: Ljung–Box,
+  RESET, quiebre en los residuos, R² de s dado los controles, |ρ| de innovaciones), `falla(...)`
+  o `nv` (no verificable con los datos: Markov, fidelidad, ausencia de selección, error de
+  medición). Un `aviso` todavía **no** cambia la clase (pendiente, ver DESVIACIONES).
+- `plan_medicion` y `plan.json` («qué medir después»): perfil del confusor que anularía la
+  relación (RV y cuántas veces más fuerte que la covariable observada más fuerte), huella del
+  factor (series cargadas, fechas de los choques grandes, dominio más correlacionado), cuántas
+  observaciones haría falta en un régimen con otra volatilidad de s, y qué daría un panel.
+
+Cifras medidas en el banco H2 (5 semillas, `causal-pipeline bench --level H2`):
+{H2_CIFRAS}
+
 ### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.0`)
 
 Para buscar relaciones no estudiadas sin marco teórico, `generate_hypotheses` produce
@@ -205,6 +247,14 @@ res.hypotheses.head(20)        # una fila por arista (sin autolazos), ordenada p
 print(res.summary())           # texto en español, una línea por hipótesis
 res.self_loops                 # autodependencias X(t−k)→X(t), aparte
 res.config["factors"]          # etapa E2: factores pervasivos (k, guardia, motivo)
+res.id_map["fuentes"]          # E0: F1–F9 disponible / no disponible / no evaluada
+res.causales()                 # clases 1 y 3   (hypotheses_causales.csv)
+res.factores_comunes()         # un factor por fila (factores_comunes.csv)
+res.asociaciones()             # clase 4        (asociaciones.csv)
+res.plan                       # «qué medir después» (plan.json)
+res.write_outputs("salida/")   # escribe todas las tablas anteriores
+# dominios opcionales (solo descriptivos: correlación de cada factor con cada dominio)
+res = generate_hypotheses(df, domains={"clima": ["lluvia", "enso"], "precios": ["maiz", "frijol"]})
 ```
 
 Procedimiento:
@@ -260,8 +310,8 @@ Procedimiento:
 
 Orden (§4): por clase; dentro de las clases 1 y 3, por |`effect_adj_k1`|. Una relación
 espuria por un latente pervasivo solo puede quedar en la clase 2 o 3, salvo que el supuesto
-nombrado («el latente es pervasivo y queda capturado por los factores; el factor no es una
-cadena de series observadas») sea falso. **Sin F1
+nombrado («el confusor es un factor estático pervasivo y queda capturado por los factores; el
+factor no es una cadena de series observadas») sea falso. **Sin F1
 no hay clase 1**: en datos con pocas series o con un confusor que carga en ≤ 2–3 variables,
 lo máximo es la clase 3.
 
@@ -335,13 +385,16 @@ causal-pipeline discover datos.csv --mode tabular --out salida/ [--config config
 # Demo de extremo a extremo con datos simulados
 causal-pipeline run configs/demo_synthetic.yaml
 
-# Hipótesis por clase 1–5 con ejes A/B/C (hypotheses.csv, self_loops.csv, result.json)
+# Hipótesis por clase 1–5 con ejes A/B/C: hypotheses.csv, hypotheses_causales.csv (clases 1 y 3),
+# factores_comunes.csv, asociaciones.csv (clase 4), plan.json, self_loops.csv, result.json
 causal-pipeline hypotheses datos.csv --mode tabular --env region --confirm-frac 0.5 --out salida/
 
 # Banco de validación: results.csv + report.md (empieza por «Dónde falla»)
 causal-pipeline bench --level A --out /tmp/benchA --strict
 causal-pipeline bench --level B --out /tmp/benchB
-causal-pipeline bench --level H --out /tmp/benchH --strict   # escala de evidencia
+causal-pipeline bench --level H --out /tmp/benchH --strict   # escala de evidencia (deprecada)
+causal-pipeline bench --level H2 --out /tmp/benchH2 --strict # clases 1–5 (H10′ bloquea si la
+                                                             # clase 1 tiene < 5 relaciones)
 ```
 
 ### Tests
