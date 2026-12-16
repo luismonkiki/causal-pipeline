@@ -621,6 +621,16 @@ Especificación: `work/theory/REDISENO_PIPELINE.md` §1.2–1.3, §3, §4.4–4.
   nunca es un par conectado en la verdad.
 - **IT8b-4 (`hyp-2.1`).** Columnas `supuestos_requeridos` y `diagnosticos_fallidos`, derivadas de
   `supuestos`, para cumplir la skill de auditoría de supuestos sin cambiar el formato de §8.4.
+- **IT8b-5 (§8.5-1) e IT8b-6 (§8.5-3), aprobados por Luis.** La compuerta de la clase 1 usa los
+  tokens de `supuestos` calculados como si la fila fuera de clase 1. Cualquier `aviso` o `falla`
+  bloquea, porque la triangulación (F1–F5) no está implementada (opción estricta). `hub_observado`
+  no bloquea: ya entra en la guardia d2. Destino: clase 4 con `ruido_blanco`, `estacionariedad` o
+  `sin_seleccion`, y clase 3 con el resto (§8.2, «dirección de la contaminación»). La clase 2 pide
+  RESET y HSIC (gamma de Gretton 2008, submuestra equiespaciada de 500) en p ≥ 0.05, y CUSUM-κ en
+  p ≥ 0.05. Cada prueba va a 0.05 sin corregir: con tres pruebas, una relación con confusor real
+  pierde la clase 2 con probabilidad de hasta ~0.14 aunque nada avise de verdad. Es la opción
+  estricta (menos clase 2 falsa a cambio de menos clase 2 verdadera). La `linealidad` de
+  `supuestos` incluye ahora HSIC.
 - **Interpretaciones de §6:** HF2 usa el generador `hub_var` de 8a con su rezago por defecto (1); §6 no
   fija el rezago y el rezago 0 ya lo cubre `test_factor_hub_guard`; HF1 exige el factor con ≥ 8 de 10
   cargadas en 5/5 semillas; HN2 = pares gaussianos (confusor, causa directa, cadena) más el SCM

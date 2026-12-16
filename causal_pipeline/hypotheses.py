@@ -342,8 +342,8 @@ def edge_class(A: str, B: str, C: str) -> int:
     """Clase 1–5 de §1.2 (la primera regla que se cumple, en este orden)."""
     if A != "replicada":
         return 5
-    if C.startswith("indicada"):
-        return 2
+    if C.startswith("indicada") and "alternativa=" not in C:
+        return 2  # §8.5-3: con una alternativa que avisa, no es «factor común» (cae a 3 o 4)
     if B == "ninguna":
         return 4
     if C.startswith("descartada"):
@@ -1094,10 +1094,50 @@ def reset_p(y: np.ndarray, x: np.ndarray, Z: np.ndarray) -> float:
     return float(stats.f.sf(F, 2, dof))
 
 
+HSIC_NMAX = 500
+
+
+def _center_gram(v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Gram gaussiano (ancho = mediana de las distancias) y su versión centrada, sin H·K·H."""
+    v = (v - v.mean()) / (v.std() or 1.0)
+    d = (v[:, None] - v[None, :]) ** 2
+    pos = d[d > 0]
+    K = np.exp(-d / (np.median(pos) if pos.size else 1.0))
+    Kc = K - K.mean(0, keepdims=True) - K.mean(1, keepdims=True) + K.mean()
+    return K, Kc
+
+
+def hsic_p(x: np.ndarray, y: np.ndarray, nmax: int = HSIC_NMAX) -> float:
+    """HSIC de independencia con aproximación gamma (Gretton et al. 2008), kernel gaussiano.
+
+    Con n > ``nmax`` usa una submuestra equiespaciada (determinista, sin semilla)."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    n = len(x)
+    if n < 10 or x.std() == 0 or y.std() == 0:
+        return float("nan")
+    if n > nmax:
+        ix = np.linspace(0, n - 1, nmax).round().astype(int)
+        x, y, n = x[ix], y[ix], nmax
+    K, Kc = _center_gram(x)
+    L, Lc = _center_gram(y)
+    stat = float(np.sum(Kc * Lc) / n)
+    mux = (K.sum() - n) / (n * (n - 1))
+    muy = (L.sum() - n) / (n * (n - 1))
+    mean = (1 + mux * muy - mux - muy) / n
+    v = (Kc * Lc / 6) ** 2
+    var = (v.sum() - np.trace(v)) / n / (n - 1)
+    var = var * 72 * (n - 4) * (n - 5) / n / (n - 1) / (n - 2) / (n - 3)
+    if not (mean > 0 and var > 0):
+        return float("nan")
+    return float(stats.gamma.sf(stat, mean ** 2 / var, scale=var * n / mean))
+
+
 def _row_checks(y: np.ndarray, x: np.ndarray, Z: np.ndarray, tt: np.ndarray, mode: str) -> dict:
     """Comprobaciones de la columna ``supuestos`` sobre el diseño final en C (§8.3): Ljung–Box,
-    RESET, R² de s sobre Z y CUSUM-κ de los residuos de t (mecanismo estable)."""
-    out = {"_lb_p": np.nan, "_reset_p": np.nan, "_r2_sZ": np.nan, "_mech_p": np.nan, "_mech_row": -1}
+    RESET, HSIC entre s (dado Z) y el residuo de t (linealidad en el propio sentido, §8.5-3),
+    R² de s sobre Z y CUSUM-κ de los residuos de t (mecanismo estable)."""
+    out = {"_lb_p": np.nan, "_reset_p": np.nan, "_hsic_p": np.nan, "_r2_sZ": np.nan,
+           "_mech_p": np.nan, "_mech_row": -1}
     if len(y) < MIN_OBS_PER_PARAM * (Z.shape[1] + 2):
         return out
     M = np.column_stack([np.ones(len(y)), x, Z]) if Z.size else np.column_stack([np.ones(len(y)), x])
@@ -1109,7 +1149,9 @@ def _row_checks(y: np.ndarray, x: np.ndarray, Z: np.ndarray, tt: np.ndarray, mod
         rx = _resid(x, Q)
         out["_r2_sZ"] = float(1 - rx.var() / x.var())
     else:
+        rx = x - x.mean()
         out["_r2_sZ"] = 0.0
+    out["_hsic_p"] = hsic_p(rx, e)
     if mode == "timeseries":
         out["_lb_p"] = ljung_box_p(e)
         cs = _idmap.cusum_sq_kappa(e)
@@ -1175,6 +1217,10 @@ def _text(r, mode: str) -> str:
         body += f" Si se cumple: {'; '.join(sup)}."
     elif cls == 2:
         body += " El ajuste por factores pervasivos absorbe la relación: causa común no medida."
+    if "alternativa=" in C:
+        alt = C.split("alternativa=", 1)[1].rstrip("]").replace("+", " o ").replace("_", " ")
+        body += (f" El ajuste por factores absorbe la relación, pero también lo produciría {alt}: "
+                 f"causa común no medida o {alt} (no se asigna la clase 2).")
     rv = r.get("rv")
     if cls in (1, 3) and pd.notna(rv):
         body += (f" Un confusor oculto que explique ≥ {rv:.0%} de la varianza residual de "
@@ -1195,6 +1241,10 @@ def _text(r, mode: str) -> str:
     if "firma_simetrica" in fl:
         adv.append("firma simétrica (Granger en ambos sentidos e innovaciones correlacionadas): "
                    "baja un puesto en el orden")
+    if "clase1_bloqueada[" in fl:
+        why = fl.split("clase1_bloqueada[", 1)[1].split("]", 1)[0].replace(",", ", ")
+        adv.append(f"los ejes daban la clase 1, pero el supuesto {why} avisa o falla y no se trianguló "
+                   "con otra fuente: baja de clase")
     if "sin_solapamiento_factores" in fl:
         adv.append(f"{r['source']} queda casi determinada por los factores y el resto de Z: el ajuste "
                    "por factores no se pudo evaluar (confusión no distinguible)")
@@ -1313,9 +1363,69 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
         for i in np.flatnonzero(rep & ok):
             rej_con = min(1.0, m[i] * p_con[i]) <= cut
             C[i] = "descartada[factores]" if rej_con else "indicada[factores]"
+    for i, c in enumerate(C):
+        if c.startswith("indicada"):
+            alt = class2_alternatives(H.iloc[i])
+            if alt:
+                C[i] = c[:-1] + f";alternativa={'+'.join(alt)}]"
     H["eje_C"] = C
     H["clase"] = [edge_class(a, b, c) for a, b, c in zip(H.eje_A, H.eje_B, H.eje_C)]
     H["clase_label"] = [CLASS_LABELS[c] for c in H.clase]
+    return H
+
+
+ALT_ALPHA = 0.05
+# §8.5-1: un aviso o una falla en estos supuestos amenaza la dependencia misma (tamaño de la
+# prueba del eje A o dependencia falsa), no solo la dirección ⇒ la fila baja a la clase 4.
+GATE_TO_4 = ("ruido_blanco", "estacionariedad", "sin_seleccion")
+
+
+def class2_alternatives(r) -> list[str]:
+    """§8.5-3: imitadores de la señal ``indicada`` que el pipeline puede comprobar. No linealidad
+    (RESET o HSIC en el propio sentido, p < 0.05) y cambio del mecanismo de t (CUSUM-κ de los
+    residuos de t dado s, p < 0.05)."""
+    def low(k):
+        v = r.get(k, np.nan)
+        return pd.notna(v) and float(v) < ALT_ALPHA
+    alt = []
+    if low("_reset_p") or low("_hsic_p"):
+        alt.append("no_linealidad")
+    if low("_mech_p"):
+        alt.append("cambio_mecanismo_t")
+    return alt
+
+
+def class1_gate(sup: str) -> tuple[int, list[str]]:
+    """§8.5-1: la clase 1 exige que ningún supuesto verificable de la fila esté en ``falla`` ni en
+    ``aviso``. Devuelve (clase final, supuestos que la bloquean).
+
+    La triangulación con otra fuente independiente (F1–F5) que §8.5-1 admite como excepción para
+    los ``aviso`` no está implementada: ningún aviso se exime (opción más estricta).
+    ``hub_observado`` no bloquea: es una advertencia de interpretación y la guardia de hub (d2)
+    ya entra en el token ``sin_confusor_dado``."""
+    bad = []
+    for tok in str(sup or "").split(";"):
+        name, _, state = tok.strip().partition("=")
+        if name == "hub_observado":
+            continue
+        if "aviso(" in state or "falla(" in state or ":aviso" in state or ":falla" in state:
+            bad.append(name)
+    if not bad:
+        return 1, []
+    return (4 if any(b in GATE_TO_4 for b in bad) else 3), bad
+
+
+def _gate_class1(H: pd.DataFrame, ctx: dict) -> pd.DataFrame:
+    """Aplica ``class1_gate`` a cada fila de la clase 1 con sus supuestos de la clase 1."""
+    for i in np.flatnonzero(H["clase"].to_numpy() == 1):
+        r = H.iloc[i].to_dict()
+        new, bad = class1_gate(_plan.row_assumptions(r, ctx))
+        if new != 1:
+            H.iat[i, H.columns.get_loc("clase")] = new
+            fl = str(r.get("flags", "") or "")
+            tag = f"clase1_bloqueada[{','.join(bad)}]"
+            H.iat[i, H.columns.get_loc("flags")] = f"{fl};{tag}" if fl and fl != "nan" else tag
+    H["clase_label"] = [CLASS_LABELS[int(c)] for c in H.clase]
     return H
 
 
@@ -1346,6 +1456,11 @@ def _finalize(H: pd.DataFrame, q_level: float, mode: str, res, fm=None,
     Devuelve (tabla, acciones del plan por fila, en el orden de la tabla)."""
     H = _deprecated_ladder(H, q_level, mode)
     H = _axes(H, q_level, fm)
+    if ctx is None:
+        ctx = _plan.context(mode=mode, fm=fm, footprints=[], breaks={}, unit="observaciones",
+                            tier0=[], f4=False, zero_frac={}, unit_root=[], transform="none",
+                            c_date=str)
+    H = _gate_class1(H, ctx)
     H = _rank(H)
     H["rank_evidence"] = np.arange(1, len(H) + 1)
     H["rank_novelty"] = H["novelty"].rank(ascending=False, method="min") if H["novelty"].notna().any() \
@@ -1353,10 +1468,6 @@ def _finalize(H: pd.DataFrame, q_level: float, mode: str, res, fm=None,
     H["hypothesis_text"] = [_text(r, mode) for r in H.to_dict("records")]
     H["ejes"] = [f"A={a};B={b};C={c}" for a, b, c in zip(H.eje_A, H.eje_B, H.eje_C)]
     plans: list[list[dict]] = []
-    if ctx is None:
-        ctx = _plan.context(mode=mode, fm=fm, footprints=[], breaks={}, unit="observaciones",
-                            tier0=[], f4=False, zero_frac={}, unit_root=[], transform="none",
-                            c_date=str)
     _plan.attach_factor_edges(H, ctx["footprints"], mode)
     recs = H.to_dict("records")
     H["supuestos"] = [_plan.row_assumptions(r, ctx) for r in recs]

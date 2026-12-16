@@ -223,7 +223,15 @@ Qué más entrega para leer las clases:
   con su estado: `ok`, `aviso(...)` (una comprobación barata encontró un problema: Ljung–Box,
   RESET, quiebre en los residuos, R² de s dado los controles, |ρ| de innovaciones), `falla(...)`
   o `nv` (no verificable con los datos: Markov, fidelidad, ausencia de selección, error de
-  medición). Un `aviso` todavía **no** cambia la clase (pendiente, ver DESVIACIONES).
+  medición).
+- **Compuertas de clase (§8.5).** Una fila que los ejes ponen en la clase 1 baja si alguno de sus
+  supuestos verificables da `aviso` o `falla`: a la clase 4 si es `ruido_blanco`,
+  `estacionariedad` o `sin_seleccion` (amenazan la dependencia misma), a la 3 en el resto. Queda
+  la bandera `clase1_bloqueada[...]`. Todavía no hay triangulación con otra fuente, así que ningún
+  aviso se exime. La clase 2 («factor común») exige además que no avise ninguna alternativa
+  comprobable: no linealidad (RESET o HSIC entre s y el residuo de t) y cambio del mecanismo de t
+  (CUSUM-κ). Si alguna avisa, `eje_C` queda como `indicada[factores;alternativa=...]`, la fila cae
+  a la clase 3 o 4 y el texto dice «causa común no medida o {alternativa}».
 - `supuestos_requeridos` y `diagnosticos_fallidos` (por fila, esquema `hyp-2.1`): salen de
   `supuestos`. La primera lista los nombres de todos los supuestos que la fila usa; la segunda,
   los tokens cuyo diagnóstico da `aviso(...)` o `falla(...)` y las advertencias de hub observado.

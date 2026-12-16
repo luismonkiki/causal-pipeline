@@ -1164,3 +1164,70 @@ def test_split_assumptions_columns():
                                                              "alternativas", "hub_observado"]
     assert plan.split_assumptions("ninguno: no se afirma ninguna relación") == ("", "")
     assert plan.split_assumptions("markov=nv;linealidad=ok") == ("markov;linealidad", "")
+
+
+# ── IT8b-5 / IT8b-6 (REDISENO_SECCION8 §8.5-1 y §8.5-3) ──
+
+def test_class1_blocks_on_fail():
+    """§8.5-1: 8 filas con un supuesto en falla o aviso cada una ⇒ ninguna queda en la clase 1."""
+    from causal_pipeline.hypotheses import class1_gate
+    base = "markov=nv;fidelidad=nv;sin_confusor_dado[factor_estatico_pervasivo]=P(k̂=1, sin hub)"
+    bad = ["ruido_blanco=falla(LB p=1e-05)", "estacionariedad=aviso(I(1): X1)",
+           "sin_seleccion=aviso(ceros=35%)", "solapamiento=falla(R2_s|Z,F=0.990)",
+           "escala_muestreo=aviso(ρ_u=0.45)", "linealidad=aviso(RESET p=0.001)",
+           "mecanismo_estable=aviso(quiebre t≈120)", "aciclico=falla(ciclo)"]
+    out = [class1_gate(f"{base};{b}") for b in bad]
+    assert all(c != 1 for c, _ in out)
+    assert [c for c, _ in out[:3]] == [4, 4, 4]          # amenazan la dependencia misma
+    assert all(c == 3 for c, _ in out[3:])
+    assert class1_gate(base + ";linealidad=ok;hub_observado=X0(ρ=0.90): aviso") == (1, [])
+
+
+def test_supuestos_por_fila():
+    """§8.4: la fila usa exactamente los tokens de su clase y su base, no una lista fija."""
+    from causal_pipeline import plan
+    ctx = plan.context(mode="timeseries", fm=None, footprints=[], breaks={}, unit="t", tier0=[],
+                       f4=False, zero_frac={}, unit_root=[], transform="none", c_date=str)
+    row = dict(source="a", target="b", lag=1, flags="", rho_innov=0.0, _lb_p=0.5, _reset_p=0.5,
+               _hsic_p=0.5, _r2_sZ=0.1, _mech_p=0.5, _mech_row=3)
+    names = lambda r: [t.split("=", 1)[0] for t in plan.row_assumptions(r, ctx).split(";")]
+    c1 = names(dict(row, clase=1, eje_B="tiempo"))
+    assert {"escala_muestreo", "mecanismo_estable", "solapamiento", "fidelidad"} <= set(c1)
+    c3 = names(dict(row, clase=3, eje_B="tiempo"))
+    assert "confusor_no_descartado" in c3 and "mecanismo_estable" not in c3 and "fidelidad" not in c3
+    c4 = names(dict(row, clase=4, eje_B="ninguna"))
+    assert "escala_muestreo" not in c4 and "aciclico_contemp" not in c4
+    c2 = names(dict(row, clase=2, eje_B="ninguna"))
+    assert "alternativas" in c2 and "senal" in c2
+    assert plan.row_assumptions(dict(row, clase=5, eje_B="ninguna"), ctx).startswith("ninguno")
+    tab = plan.context(mode="tabular", fm=None, footprints=[], breaks={}, unit="obs", tier0=[],
+                       f4=False, zero_frac={}, unit_root=[], transform="none", c_date=str)
+    t1 = [t.split("=", 1)[0] for t in
+          plan.row_assumptions(dict(row, lag=0, clase=1, eje_B="no_gaussianidad"), tab).split(";")]
+    assert "aciclico" in t1 and "ruido_blanco" not in t1 and "estacionariedad" not in t1
+
+
+def test_class2_nonlinear_not_confounder():
+    """§8.5-3: y = s + 0.5·s² + ruido Laplace, sin latente ⇒ la señal «indicada» no puede quedar
+    como factor común: la no linealidad avisa (RESET o HSIC) en ≥ 90 % de las semillas, y con
+    ese aviso la fila no es clase 2. En el caso lineal la alternativa avisa en ≤ 15 %."""
+    import numpy as np
+    from causal_pipeline.hypotheses import class2_alternatives, edge_class, hsic_p, reset_p
+    hit, lin_hit = 0, 0
+    Z = np.empty((1000, 0))
+    for s in range(20):
+        rng = np.random.default_rng(s)
+        x = rng.normal(size=1000)
+        for nonlin in (True, False):
+            y = x + (0.5 * x ** 2 if nonlin else 0) + rng.laplace(size=1000)
+            b = np.polyfit(x, y, 1)
+            e = y - np.polyval(b, x)
+            r = {"_reset_p": reset_p(y, x, Z), "_hsic_p": hsic_p(x - x.mean(), e)}
+            alt = class2_alternatives(r)
+            C = "indicada[factores" + (f";alternativa={'+'.join(alt)}]" if alt else "]")
+            if nonlin:
+                hit += edge_class("replicada", "ninguna", C) != 2
+            else:
+                lin_hit += bool(alt)
+    assert hit / 20 >= 0.90
+    assert lin_hit / 20 <= 0.15

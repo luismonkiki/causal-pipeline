@@ -290,8 +290,15 @@ def row_assumptions(r: dict, ctx: dict) -> str:
             tok.append(f"escala_muestreo=aviso(ρ_u={rho:.2f})")
         else:
             tok.append("escala_muestreo=ok")
-    rp = r.get("_reset_p", np.nan)
-    lin = "nv" if not pd.notna(rp) else "ok" if rp >= 0.05 else f"aviso(RESET p={rp:.2g})"
+    rp, hp = r.get("_reset_p", np.nan), r.get("_hsic_p", np.nan)
+    if not pd.notna(rp) and not pd.notna(hp):
+        lin = "nv"
+    elif pd.notna(rp) and rp < 0.05:
+        lin = f"aviso(RESET p={rp:.2g})"
+    elif pd.notna(hp) and hp < 0.05:
+        lin = f"aviso(HSIC p={hp:.2g})"
+    else:
+        lin = "ok"
     tok.append(f"linealidad={lin}")
     if cls == 2:
         lin_alt = "nv" if lin == "nv" else ("ok" if lin == "ok" else "aviso")
