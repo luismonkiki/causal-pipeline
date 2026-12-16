@@ -36,3 +36,10 @@ causal_pipeline.tar*.gz
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Secretos locales
+.env.local
+.env.*
+
+# Respaldos
+respaldo_*
