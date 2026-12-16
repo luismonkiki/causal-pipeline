@@ -1231,3 +1231,13 @@ def test_class2_nonlinear_not_confounder():
                 lin_hit += bool(alt)
     assert hit / 20 >= 0.90
     assert lin_hit / 20 <= 0.15
+
+
+def test_class4_text_has_no_arrow():
+    """Una fila de clase 4 (p. ej. bajada por la compuerta) no lleva flecha en el texto."""
+    from causal_pipeline import hypotheses as hyp
+    r = dict(source="a", target="b", lag=1, edge_type="-->", effect_confirm=0.3, direction_basis="tiempo",
+             eje_A="replicada", eje_B="tiempo", eje_C="no_distinguible", clase=4, dep_q=0.01,
+             flags="clase1_bloqueada[estacionariedad]", rv=float("nan"))
+    txt = hyp._text(r, "timeseries")
+    assert "→" not in txt.split(":")[0] and "estacionariedad" in txt

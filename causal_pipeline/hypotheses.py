@@ -1197,7 +1197,9 @@ def _text(r, mode: str) -> str:
     eff_s = f"{eff:+.2f}" if pd.notna(eff) else "NaN"
     basis = r.get("direction_basis", "ninguna")
     A, B, C = r.get("eje_A", ""), r.get("eje_B", "ninguna"), r.get("eje_C", "no_distinguible")
-    if basis == "ninguna":
+    # La clase 4 es «asociación sin dirección»: sin flecha aunque haya base (p. ej. una fila que
+    # la compuerta de §8.5-1 bajó de la clase 1 por estacionariedad o ruido blanco).
+    if basis == "ninguna" or (pd.notna(r.get("clase")) and int(r["clase"]) == 4):
         extra = "; o bien una causa la otra, o bien hay causa común" if r["edge_type"] == "o->" else ""
         head = (f"{r['source']}{lag} — {r['target']} (dirección no identificada{extra}): "
                 f"{'asociación condicional replicada' if A == 'replicada' else 'asociación condicional'}; "
