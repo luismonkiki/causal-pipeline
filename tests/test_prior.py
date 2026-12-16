@@ -112,7 +112,7 @@ def test_cli_prior_reaches_discover(tmp_path, monkeypatch):
     df = pd.DataFrame(rng.standard_normal((200, 3)), columns=["A", "B", "C"])
     data = tmp_path / "d.csv"; df.to_csv(data, index=False)
     cfg = {"prior_knowledge": {"forbidden_edges": [["A", "B"]], "tier_ordering": [["C"], ["A", "B"]]}}
-    cfgp = tmp_path / "c.yaml"; cfgp.write_text(yaml.safe_dump(cfg))
+    cfgp = tmp_path / "c.yaml"; cfgp.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     seen = {}
     real = api.discover
 

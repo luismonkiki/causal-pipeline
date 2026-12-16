@@ -191,7 +191,7 @@ def test_novelty_hook_separate():
 def test_no_llm_calls():
     import re
     pat = re.compile(r"openai|anthropic|llm\(")
-    hits = [p for p in (ROOT / "causal_pipeline").rglob("*.py") if pat.search(p.read_text())]
+    hits = [p for p in (ROOT / "causal_pipeline").rglob("*.py") if pat.search(p.read_text(encoding="utf-8"))]
     assert not hits
 
 
@@ -273,7 +273,7 @@ def test_cli_hypotheses_writes(tmp_path):
 # ── R50 ──────────────────────────────────────────────────
 
 def test_readme_honest():
-    txt = (ROOT / "README.md").read_text()
+    txt = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "no garantiza" in txt and "máximo es 3" in txt and "92" in txt
     assert "H4" in txt and "AUC 0.50" in txt
     assert "nivel 4" in txt and "potencia" in txt and "T = 1000" in txt

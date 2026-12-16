@@ -106,7 +106,7 @@ class DiscoveryResult:
             "warnings": self.warnings, "failures": self.failures,
             "config": self.config, "diagnostics": self.diagnostics, "timings": self.timings,
         }
-        Path(path).write_text(json.dumps(payload, indent=2, default=_json_default, ensure_ascii=False))
+        Path(path).write_text(json.dumps(payload, indent=2, default=_json_default, ensure_ascii=False), encoding="utf-8")
 
 
 def _json_default(o: Any):

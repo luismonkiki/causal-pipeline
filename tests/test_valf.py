@@ -248,7 +248,7 @@ def test_readme_lists_desacuerdo_mitades_as_info_only():
     """REV7 H1: en el README, desacuerdo_mitades y posible_confusor_local están en la lista que
     solo informa, no en la de penalizaciones."""
     from pathlib import Path
-    txt = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    txt = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     i = txt.index("Penalizaciones de −1:")
     j = txt.index("Solo informan, sin restar:", i)
     pen, info = txt[i:j], txt[j:j + 400]

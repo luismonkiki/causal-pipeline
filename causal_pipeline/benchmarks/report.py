@@ -162,13 +162,13 @@ def run_bench(level: str, out_dir: Path, seeds: int | None = None, cases: Sequen
     """Ejecuta el banco, escribe el reporte y devuelve el código de salida."""
     logging.getLogger("causal_pipeline").setLevel(logging.ERROR)
     df = run_cases(level, cases, seeds)
-    snap = json.loads(snapshot_path.read_text()) if snapshot_path.exists() and not save_snapshot else None
+    snap = json.loads(snapshot_path.read_text(encoding="utf-8")) if snapshot_path.exists() and not save_snapshot else None
     df = apply_snapshot(df, snap)
     write_report(df, Path(out_dir))
     if save_snapshot:
-        prev = json.loads(snapshot_path.read_text()) if snapshot_path.exists() else {}
+        prev = json.loads(snapshot_path.read_text(encoding="utf-8")) if snapshot_path.exists() else {}
         prev.update(snapshot_metrics(df))
-        snapshot_path.write_text(json.dumps(prev, indent=2, sort_keys=True))
+        snapshot_path.write_text(json.dumps(prev, indent=2, sort_keys=True), encoding="utf-8")
     block = df[df.p0.astype(bool) & df.status.isin(BLOCKING)]
     if strict and len(block):
         import sys

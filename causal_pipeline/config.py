@@ -24,7 +24,7 @@ def load_config(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Config no encontrado: {path}")
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     return cfg
 
@@ -137,7 +137,7 @@ class RunMetadata:
     def save(self, output_dir: Path) -> Path:
         out = output_dir / "run_metadata.json"
         out.parent.mkdir(parents=True, exist_ok=True)
-        with open(out, "w") as f:
+        with open(out, "w", encoding="utf-8") as f:
             json.dump(self.__dict__, f, indent=2, default=str)
         return out
 

@@ -66,4 +66,9 @@ line-length = 110
 
 [tool.ruff.lint]
 # F811: redefinición de un nombre sin uso (p. ej. dos tests con el mismo nombre; REV2-2)
-select = ["F811"]
+# PLW1514: open()/read_text()/write_text() sin encoding explícito (IT8b-1; en Windows
+# el valor por defecto es cp1252). Es regla preview: explicit-preview-rules evita
+# que se activen otras reglas preview.
+select = ["F811", "PLW1514"]
+preview = true
+explicit-preview-rules = true

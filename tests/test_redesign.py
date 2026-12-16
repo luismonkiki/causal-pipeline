@@ -1037,7 +1037,7 @@ def test_plan_k2(monkeypatch, tmp_path):
     per = [x for x in acts[0]["acciones"] if x["tipo"] == "perfil_confusor"][0]
     assert per["rv"] == pytest.approx(sp.rv)
     paths = r.write_outputs(tmp_path)
-    doc = json.loads(paths["plan.json"].read_text())
+    doc = json.loads(paths["plan.json"].read_text(encoding="utf-8"))
     assert doc["schema"] == "plan-1.0" and len(doc["hipotesis"]) == int(h.clase.isin([1, 2, 3]).sum())
     assert (h[h.clase.isin([4, 5])].plan_medicion == "").all()
 
@@ -1055,7 +1055,7 @@ def test_plan_factor_dates(monkeypatch, tmp_path):
     doms = {"cargadas": [f"X{i}" for i in loaded], "resto": [f"X{i}" for i in range(10, 30)]}
     r = generate_hypotheses(df, mode="timeseries", n_placebo=9, domains=doms)
     paths = r.write_outputs(tmp_path)
-    doc = json.loads(paths["plan.json"].read_text())
+    doc = json.loads(paths["plan.json"].read_text(encoding="utf-8"))
     assert len(doc["factores"]) >= 1
     dates = {c["fecha"] for fp in doc["factores"] for c in fp["choques"]}
     planted = {str(df.index[p]) for p in pos}

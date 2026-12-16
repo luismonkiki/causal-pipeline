@@ -330,7 +330,7 @@ def run(config_path: str, stage: str | None, mode: str):
             if stage in (None, "robustness"):
                 results["robustness"] = stage_8_robustness(data, est, cfg)
 
-    with open(output_dir / "results.json", "w") as f:
+    with open(output_dir / "results.json", "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, default=str, ensure_ascii=False)
     console.print(f"\n[bold green]Resultados guardados en: {output_dir}[/]")
 

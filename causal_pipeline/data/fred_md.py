@@ -48,14 +48,14 @@ def download_fred_md(
         cache_path = Path(cache_dir) / "fred_md_current.csv"
         if cache_path.exists():
             logger.info(f"Cargando FRED-MD desde cache: {cache_path}")
-            text = cache_path.read_text()
+            text = cache_path.read_text(encoding="utf-8")
         else:
             logger.info(f"Descargando FRED-MD desde {url}")
             import urllib.request
             with urllib.request.urlopen(url) as resp:
                 text = resp.read().decode("utf-8")
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(text)
+            cache_path.write_text(text, encoding="utf-8")
     else:
         logger.info(f"Descargando FRED-MD desde {url}")
         import urllib.request

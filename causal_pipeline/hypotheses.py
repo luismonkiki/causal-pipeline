@@ -477,7 +477,7 @@ class HypothesisResult:
         self.factores_comunes().to_csv(paths["factores_comunes.csv"], index=False)
         self.asociaciones().to_csv(paths["asociaciones.csv"], index=False)
         paths["plan.json"].write_text(json.dumps(self.plan, indent=2, default=_api._json_default,
-                                                 ensure_ascii=False))
+                                                 ensure_ascii=False), encoding="utf-8")
         self.self_loops.to_csv(paths["self_loops.csv"], index=False)
         self.to_json(paths["result.json"])
         return paths
@@ -492,7 +492,7 @@ class HypothesisResult:
                    "discovery_warnings": self.discovery.warnings,
                    "discovery_failures": self.discovery.failures}
         Path(path).write_text(json.dumps(payload, indent=2, default=_api._json_default,
-                                         ensure_ascii=False))
+                                         ensure_ascii=False), encoding="utf-8")
 
     def summary(self, top: int = 20) -> str:
         """Texto en español: una línea por hipótesis, por clase (y novedad aparte, si existe)."""
