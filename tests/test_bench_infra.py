@@ -64,7 +64,7 @@ def test_h10p_no_evaluable_blocks_strict(tmp_path, monkeypatch, capsys):
     recs = [dict(case="Hx", group="g", correct=True, clase=1, latent=False)] * 3
     recs += [dict(case="Hx", group="g", correct=False, clase=3, latent=True)] * 4
     monkeypatch.setattr(level_h2, "EDGES2", [])
-    monkeypatch.setattr(level_h2, "_h_records", lambda: list(recs))
+    monkeypatch.setattr(level_h2, "_collect_sources", lambda: (list(recs), []))
     code = report.run_bench("H2", tmp_path, cases=["H10p"], strict=True)
     assert code != 0
     df = pd.read_csv(tmp_path / "results.csv")
@@ -77,3 +77,72 @@ def test_h10p_no_evaluable_blocks_strict(tmp_path, monkeypatch, capsys):
     df = pd.read_csv(tmp_path / "results.csv").set_index("metric")
     assert code != 0 and df.loc["precision_class1", "status"] == "FAIL"
     assert abs(df.loc["precision_class1", "value"] - 5 / 6) < 1e-9
+
+
+def _h10p_rows(monkeypatch, recs, bad=()):
+    from causal_pipeline.benchmarks import level_h2
+    monkeypatch.setattr(level_h2, "_collect_sources", lambda: (list(recs), list(bad)))
+    return {r.metric: r for r in level_h2.case_H10p()}
+
+
+_GOOD = ([dict(case="Hx", clase=1, correct=True, exists=True, latent=False)] * 10
+         + [dict(case="Hx", clase=3, correct=False, exists=False, latent=True)] * 10)
+
+
+def test_h10p_passes_when_evidence_complete(monkeypatch):
+    rows = _h10p_rows(monkeypatch, _GOOD)
+    assert rows["precision_class1"].status == "PASS"
+    assert rows["latent_spurious_frac_in_class1"].status == "PASS"
+    assert rows["precision_class1_exists_only"].status == "INFO"
+    assert not rows["precision_class1_exists_only"].p0
+
+
+def test_h10p_source_failure_is_no_evaluable(monkeypatch):
+    """IT8b-3 a): si falla cualquier caso de origen, H10′ no se evalúa con lo que quede."""
+    rows = _h10p_rows(monkeypatch, _GOOD, bad=["H5"])
+    assert [r.status for r in rows.values()] == ["NO_EVALUABLE"]
+    assert "H5" in rows["sources_ok"].notes
+
+
+def test_h10p_without_latent_spurious_is_no_evaluable(monkeypatch):
+    """IT8b-3 b): sin espurias por latente la segunda condición no pasa por 0.0."""
+    recs = [dict(case="Hx", clase=1, correct=True, exists=True, latent=False)] * 10
+    rows = _h10p_rows(monkeypatch, recs)
+    assert rows["latent_spurious_frac_in_class1"].status == "NO_EVALUABLE"
+    assert rows["precision_class1"].status == "PASS"
+
+
+def test_h10p_wrong_direction_is_not_correct(monkeypatch):
+    """IT8b-3 c): correcta = existe y con la dirección correcta; existencia solo informa."""
+    recs = ([dict(case="Hx", clase=1, correct=True, exists=True, latent=False)] * 8
+            + [dict(case="Hx", clase=1, correct=False, exists=True, latent=False)] * 2
+            + _GOOD[10:])
+    rows = _h10p_rows(monkeypatch, recs)
+    assert rows["precision_class1"].value == 0.8 and rows["precision_class1"].status == "FAIL"
+    assert rows["precision_class1_exists_only"].value == 1.0
+
+
+def test_record_direction_and_latent_flags():
+    """Un par verdadero invertido existe pero no es correcto ni cuenta como espuria por latente."""
+    from causal_pipeline.benchmarks import level_h
+    h = pd.DataFrame(dict(source=["b", "a"], target=["a", "c"], lag=[1, 1], evidence_level=[0, 0],
+                          clase=[1, 1]))
+    truth = {("a", "b", 1)}
+    ex = level_h.adjacent(h, truth)
+    assert ex == [True, False]
+    level_h.EDGES.clear()
+    level_h._record("t", "g", h, [False, False], latent=[True, True], exists=ex)
+    e = level_h.EDGES
+    assert (e[0]["exists"], e[0]["correct"], e[0]["latent"]) == (True, False, False)
+    assert (e[1]["exists"], e[1]["latent"]) == (False, True)
+    level_h.EDGES.clear()
+
+
+def test_run_cases_marks_sources(monkeypatch):
+    from causal_pipeline.benchmarks import level_h, level_h2
+
+    def boom(n):
+        raise RuntimeError("x")
+    monkeypatch.setitem(level_h.CASES, "H1", boom)
+    report.run_cases("H", cases=["H1"])
+    assert level_h2.SOURCE_STATUS == {"H1": "error"}

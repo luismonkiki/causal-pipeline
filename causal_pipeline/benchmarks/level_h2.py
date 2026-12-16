@@ -83,10 +83,14 @@ def _pmap(specs):
         return list(ex.map(_job, specs))
 
 
-def _rec(case, h: pd.DataFrame, correct, latent):
-    for r, c, lt in zip(h.to_dict("records"), correct, latent):
-        EDGES2.append({"case": case, "clase": int(r["clase"]), "correct": bool(c),
-                       "latent": bool(lt), "source": r["source"], "target": r["target"],
+def _rec(case, h: pd.DataFrame, correct, latent, exists):
+    """Como ``level_h._record``: correcta = existe y con la dirección (y rezago) correctos;
+    ``exists`` (solo informativo) ignora la dirección; una espuria por latente nunca es un par
+    conectado en la verdad."""
+    for r, c, lt, ex in zip(h.to_dict("records"), correct, latent, exists):
+        ex = bool(ex) or bool(c)
+        EDGES2.append({"case": case, "clase": int(r["clase"]), "correct": bool(c), "exists": ex,
+                       "latent": bool(lt) and not ex, "source": r["source"], "target": r["target"],
                        "lag": int(r["lag"])})
 
 
@@ -108,7 +112,7 @@ def case_HF1(n_seeds=5):
         truth = {(i, j, l) for (i, j, l) in links if i != j}
         corr = [(ix[a], ix[b], int(l)) in truth for a, b, l in zip(h.source, h.target, h.lag)]
         lat = [(ix[a] in lo and ix[b] in lo and not c) for a, b, c in zip(h.source, h.target, corr)]
-        _rec("HF1", h, corr, lat)
+        _rec("HF1", h, corr, lat, level_h.adjacent(h, truth, names))
         spur += list(h.clase[np.asarray(lat, bool)].isin([1, 3])) if len(h) else []
         for (i, j, l) in truth:
             n_true += 1
@@ -134,7 +138,7 @@ def case_HF2(n_seeds=5, lag=1):
         ix = {n: i for i, n in enumerate(names)}
         truth = {(i, j, l) for (i, j, l) in links if i != j}
         corr = [(ix[a], ix[b], int(l)) in truth for a, b, l in zip(h.source, h.target, h.lag)]
-        _rec("HF2", h, corr, [False] * len(h))
+        _rec("HF2", h, corr, [False] * len(h), level_h.adjacent(h, truth, names))
         for (i, j, l) in truth:
             tot += 1
             m = h[(h.source == names[i]) & (h.target == names[j]) & (h.lag == l)]
@@ -157,7 +161,7 @@ def case_HF3(n_seeds=5):
         corr = [(ix[x], ix[y], int(l)) in links for x, y, l in zip(h.source, h.target, h.lag)]
         lat = [frozenset((ix[x], ix[y])) == frozenset((a, b)) and not c
                for x, y, c in zip(h.source, h.target, corr)]
-        _rec("HF3", h, corr, lat)
+        _rec("HF3", h, corr, lat, level_h.adjacent(h, links, names))
         sp = h[np.asarray(lat, bool)] if len(h) else h
         cls1 += list(sp.clase == 1)
         key = h[[(ix[x], ix[y], int(l)) == (a, b, 1) for x, y, l in zip(h.source, h.target, h.lag)]]
@@ -181,7 +185,8 @@ def case_HN2(n_seeds=5):
             h = _gh(df, mode="tabular", seed=s).hypotheses
             corr = [causal and a == "x" and b == "y" for a, b in zip(h.source, h.target)]
             lat = [not causal] * len(h)
-            _rec(f"HN2_{kind}", h, corr, lat)
+            _rec(f"HN2_{kind}", h, corr, lat,
+                 [causal and {a, b} == {"x", "y"} for a, b in zip(h.source, h.target)])
             (cause1 if causal else conf1).extend(list(h.clase == 1))
         df, W, latp, _ = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + s)
         h = outs[s][0]
@@ -189,7 +194,7 @@ def case_HN2(n_seeds=5):
         adj = [W[ix[a], ix[b]] != 0 or W[ix[b], ix[a]] != 0 for a, b in zip(h.source, h.target)]
         corr = [W[ix[a], ix[b]] != 0 for a, b in zip(h.source, h.target)]
         lat = [(not d) and frozenset((ix[a], ix[b])) in latp for a, b, d in zip(h.source, h.target, adj)]
-        _rec("HN2_scm30", h, corr, lat)
+        _rec("HN2_scm30", h, corr, lat, adj)
         cl = h.clase.to_numpy() == 1
         cause1 += list(cl[np.asarray(adj, bool)])
         conf1 += list(cl[np.asarray(lat, bool)])
@@ -220,7 +225,7 @@ def case_HR1(n_seeds=2):
             h, ft = next(outs)
             corr = [(a, b, int(l)) in truth for a, b, l in zip(h.source, h.target, h.lag)]
             isl = [frozenset((a, b)) <= lat and a != b for a, b in zip(h.source, h.target)]
-            _rec(f"HR1_{cname}", h, corr, isl)
+            _rec(f"HR1_{cname}", h, corr, isl, level_h.adjacent(h, truth))
             sp = h[np.asarray(isl, bool)] if len(h) else h
             fac = any(len(set(str(x).split(";")) & lat) >= 2 for x in ft.series_cargadas)
             no1 = bool((sp.clase != 1).all())
@@ -250,44 +255,87 @@ def _skip(case, req, why):
 
 # ── H10′: calibración por clase ─────────────────────────
 
-def _h_records() -> list[dict]:
-    """Registros de H1–H9 con clase; si el nivel H no corrió en este proceso, se corren."""
-    recs = [e for e in level_h.EDGES if "clase" in e and not e["case"].startswith("H10")]
-    if recs:
-        return recs
-    level_h.EDGES.clear()
-    for k in ("H1", "H2", "H3", "H4", "H5", "H6", "H6b", "H7", "H8", "H9"):
+H_SOURCES = ("H1", "H2", "H3", "H4", "H5", "H6", "H6b", "H7", "H8", "H9")
+H2_SOURCES = ("HF1", "HF2", "HF3", "HN2", "HR1")
+# Estado de cada caso de origen de H10′ en este proceso: «ok» o «error». Lo llena
+# ``report.run_cases`` y, para los que faltan, ``_collect_sources``.
+SOURCE_STATUS: dict[str, str] = {}
+
+
+def mark_source(name: str, results=None, exc: BaseException | None = None) -> None:
+    """Anota si un caso de origen de H10′ terminó bien (sin excepción ni filas ERROR)."""
+    if name not in H_SOURCES + H2_SOURCES:
+        return
+    bad = exc is not None or any(str(r.notes).startswith("ERROR") for r in (results or []))
+    SOURCE_STATUS[name] = "error" if bad else "ok"
+
+
+def _collect_sources() -> tuple[list[dict], list[str]]:
+    """Aristas con clase de los casos de origen y la lista de casos que fallaron.
+
+    Corre los casos de origen que no corrieron en este proceso. Un caso que lanza una excepción
+    o deja filas ERROR queda en la lista de problemas: H10′ será NO EVALUABLE."""
+    for k in H_SOURCES + H2_SOURCES:
+        if k in SOURCE_STATUS:
+            continue
+        fn, seeds = ((level_h.CASES[k], level_h.DEFAULT_SEEDS.get(k, 5)) if k in H_SOURCES
+                     else (CASES[k], DEFAULT_SEEDS.get(k, 5)))
         try:
-            level_h.CASES[k](level_h.DEFAULT_SEEDS.get(k, 5))
-        except Exception as exc:  # el caso falló: H10′ sigue con lo que haya
+            mark_source(k, fn(seeds))
+        except Exception as exc:
             logger.warning("H10′: %s falló: %s", k, exc)
-    return [e for e in level_h.EDGES if "clase" in e and not e["case"].startswith("H10")]
+            mark_source(k, exc=exc)
+    bad = [k for k in H_SOURCES + H2_SOURCES if SOURCE_STATUS.get(k) != "ok"]
+    recs = [e for e in level_h.EDGES if "clase" in e and not e["case"].startswith("H10")]
+    return EDGES2 + recs, bad
+
+
+def _no_eval(metric, value, thr, comp, why) -> CaseResult:
+    return CaseResult("H2", "H10p", metric, float(value), float(thr), comp, False, 1,
+                      status_override="NO_EVALUABLE", notes=f"NO EVALUABLE: {why}; bloquea la aprobación")
 
 
 def case_H10p(n_seeds=1):
-    E = pd.DataFrame(EDGES2 + _h_records())
+    """H10′ (decisiones de Luis, CLAUDE.md): NO EVALUABLE si falla cualquier caso de origen, si la
+    clase 1 tiene < 5 relaciones o si no hay espurias por latente; si no, precisión de la clase 1
+    ≥ 0.90 (correcta = existe y con la dirección correcta) y a lo más el 10 % de las espurias por
+    latente en la clase 1. La precisión por solo existencia es informativa."""
+    recs, bad = _collect_sources()
+    if bad:
+        return [_no_eval("sources_ok", len(H_SOURCES) + len(H2_SOURCES) - len(bad),
+                         len(H_SOURCES) + len(H2_SOURCES), "==",
+                         f"fallaron o no corrieron los casos de origen {', '.join(bad)}")]
+    E = pd.DataFrame(recs)
     if E.empty:
-        return [CaseResult("H2", "H10p", "class1_edges", 0.0, H10P_MIN_CLASS1, ">=", False, 0,
-                           status_override="NO_EVALUABLE",
-                           notes="NO EVALUABLE: no hay aristas registradas; bloquea la aprobación")]
+        return [_no_eval("class1_edges", 0, H10P_MIN_CLASS1, ">=", "no hay aristas registradas")]
+    if "exists" not in E:
+        E["exists"] = E["correct"]
+    E["exists"] = E["exists"].fillna(E["correct"]).astype(bool) | E["correct"].astype(bool)
     c1 = E[E.clase == 1]
     n1 = len(c1)
     by_case = "; ".join(f"{k}: {v}" for k, v in c1.groupby("case").size().items()) or "ninguna"
     cls = "; ".join(f"clase {k}: {v}" for k, v in E.groupby("clase").size().items())
     note = f"aristas agrupadas={len(E)} ({cls}); clase 1 por caso: {by_case}"
-    rows = [_cr("H10p", "class1_edges", n1, H10P_MIN_CLASS1, ">=", 1, notes=note)]
     if n1 < H10P_MIN_CLASS1:
-        rows[0].status_override = "NO_EVALUABLE"
-        rows[0].notes = (f"NO EVALUABLE: la clase 1 tiene {n1} < {H10P_MIN_CLASS1} relaciones en todos "
-                         "los escenarios juntos; bloquea la aprobación. " + note)
-        return rows
-    lat = E[E.latent]
-    rows.append(_cr("H10p", "precision_class1", float(c1.correct.mean()), 0.90, ">=", 1,
-                    notes=f"clase 1: {n1} aristas, {int(c1.correct.sum())} correctas; " + by_case))
-    rows.append(_cr("H10p", "latent_spurious_frac_in_class1",
-                    float((lat.clase == 1).mean()) if len(lat) else 0.0, 0.10, "<=", 1,
-                    notes=f"espurias por latente registradas={len(lat)}, en clase 1="
-                          f"{int((lat.clase == 1).sum())}"))
+        return [_no_eval("class1_edges", n1, H10P_MIN_CLASS1, ">=",
+                         f"la clase 1 tiene {n1} < {H10P_MIN_CLASS1} relaciones en todos los "
+                         f"escenarios juntos. {note}")]
+    rows = [_cr("H10p", "class1_edges", n1, H10P_MIN_CLASS1, ">=", 1, notes=note),
+            _cr("H10p", "precision_class1", float(c1.correct.mean()), 0.90, ">=", 1,
+                notes=f"clase 1: {n1} aristas, {int(c1.correct.sum())} correctas "
+                      f"(existe y con la dirección correcta); " + by_case)]
+    lat = E[E.latent.astype(bool)]
+    if lat.empty:
+        rows.append(_no_eval("latent_spurious_frac_in_class1", float("nan"), 0.10, "<=",
+                             "no hay espurias por latente registradas para evaluar la condición"))
+    else:
+        rows.append(_cr("H10p", "latent_spurious_frac_in_class1", float((lat.clase == 1).mean()),
+                        0.10, "<=", 1, notes=f"espurias por latente registradas={len(lat)}, en clase 1="
+                                              f"{int((lat.clase == 1).sum())}"))
+    rows.append(CaseResult("H2", "H10p", "precision_class1_exists_only", float(c1.exists.mean()),
+                           float("nan"), "", False, 1, p0=False, status_override="INFO",
+                           notes=f"informativo: {int(c1.exists.sum())}/{n1} aristas de la clase 1 "
+                                 "existen en la verdad sin mirar la dirección"))
     return rows
 
 

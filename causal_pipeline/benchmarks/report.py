@@ -44,6 +44,7 @@ def run_cases(level: str, cases: Sequence[str] | None = None, seeds: int | None 
         registry.update({k: (v, level_b.DEFAULT_SEEDS.get(k, 1)) for k, v in level_b.CASES.items()})
     if level in ("H", "H2", "all"):
         level_h.EDGES.clear()
+        level_h2.SOURCE_STATUS.clear()
     if level in ("H", "all"):
         registry.update({k: (v, level_h.DEFAULT_SEEDS.get(k, 5)) for k, v in level_h.CASES.items()})
     if level in ("H2", "all"):
@@ -59,6 +60,7 @@ def run_cases(level: str, cases: Sequence[str] | None = None, seeds: int | None 
         t0 = time.perf_counter()
         try:
             res = fn(seeds or default_seeds)
+            level_h2.mark_source(name, res)
             dt = time.perf_counter() - t0
             for r in res:
                 r.runtime_s = dt / max(len(res), 1)
@@ -68,6 +70,7 @@ def run_cases(level: str, cases: Sequence[str] | None = None, seeds: int | None 
                 rows.append(row)
         except Exception as exc:  # el banco nunca aborta: el caso queda en ERROR
             logger.warning("Caso %s: %s", name, exc)
+            level_h2.mark_source(name, exc=exc)
             rows.append({"level": "H2" if name in level_h2.CASES else name[0], "case": name, "seed": "", "metric": "-", "value": np.nan,
                          "threshold": np.nan, "comparator": "", "status": "ERROR", "baseline_best": "",
                          "baseline_value": np.nan, "runtime_s": round(time.perf_counter() - t0, 2),
