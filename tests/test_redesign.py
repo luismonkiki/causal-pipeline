@@ -550,11 +550,13 @@ def test_axis_C_rules():
     class _FM:
         available = True
     out = hyp._axes(H.copy(), 0.05, _FM())
-    # M1: fila 2 (solo rechaza el diseño con factores) ⇒ replicada y descartada[factores];
-    # fila 1 (solo el diseño sin factores) ⇒ indicada; fila 0 (ambos) ⇒ descartada
+    # M1: fila 2 (solo rechaza el diseño con factores) ⇒ replicada, pero (8b) no descarta:
+    # no_distinguible[solo_con_factores]; fila 1 (solo sin factores) ⇒ indicada; fila 0 (ambos)
+    # ⇒ descartada
     assert list(out.eje_C) == ["descartada[factores]", "indicada[factores]",
-                               "descartada[factores]", "no_distinguible", "no_distinguible"]
-    assert list(out.clase) == [1, 2, 1, 3, 5]
+                               "no_distinguible[solo_con_factores]", "no_distinguible",
+                               "no_distinguible"]
+    assert list(out.clase) == [1, 2, 3, 3, 5]
     assert out.dep_p_A.tolist() == pytest.approx([2e-9, 2e-9, 2e-9, 1e-9, 1.0])
     out0 = hyp._axes(H.copy(), 0.05, None)
     assert (out0.eje_C == "no_distinguible").all() and list(out0.clase) == [3, 3, 5, 3, 5]
