@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.0"
+HYP_SCHEMA_VERSION = "hyp-2.1"  # IT8b-4: + supuestos_requeridos, diagnosticos_fallidos
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
 CLASS_LABELS = {1: "causal_bajo_supuesto", 2: "factor_comun", 3: "candidata_no_distinguible",
@@ -57,7 +57,7 @@ HYP_COLUMNS = [
     "confirm_sign_agree", "effect_confirm", "effect_ci_low", "effect_ci_high", "placebo_shift_p",
     "placebo_lead_p", "placebo_lead_fail", "invariance_status", "invariance_p",
     "env_informative_p", "icp_parent", "novelty", "llm_prior", "hypothesis_text", "supuestos",
-    "plan_medicion",
+    "supuestos_requeridos", "diagnosticos_fallidos", "plan_medicion",
 ]
 # Topes (R43): el nivel no puede superar el valor indicado
 CAPS = {"deterministic": 0, "prior_violation": 0, "bidireccional_pag": 1, "no_invariante": 2,
@@ -1360,6 +1360,9 @@ def _finalize(H: pd.DataFrame, q_level: float, mode: str, res, fm=None,
     _plan.attach_factor_edges(H, ctx["footprints"], mode)
     recs = H.to_dict("records")
     H["supuestos"] = [_plan.row_assumptions(r, ctx) for r in recs]
+    split = [_plan.split_assumptions(s) for s in H["supuestos"]]
+    H["supuestos_requeridos"] = [a for a, _ in split]
+    H["diagnosticos_fallidos"] = [b for _, b in split]
     txts = []
     for r in recs:
         t_, a_ = _plan.row_plan(r, ctx)

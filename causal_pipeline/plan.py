@@ -213,6 +213,21 @@ def row_plan(r: dict, ctx: dict) -> tuple[str, list[dict]]:
     return " ".join(txt), acts
 
 
+def split_assumptions(sup: str) -> tuple[str, str]:
+    """Columnas ``supuestos_requeridos`` y ``diagnosticos_fallidos`` (skill auditoria-supuestos)
+    derivadas de ``supuestos``: los nombres de todos los tokens que la fila usa, y los tokens
+    completos cuyo diagnóstico avisa o falla (``aviso(...)``/``falla(...)`` en cualquier parte del
+    estado, o una advertencia de hub observado). Con la clase 5 ambas quedan vacías."""
+    sup = str(sup or "")
+    if not sup or sup.startswith("ninguno"):
+        return "", ""
+    toks = [t.strip() for t in sup.split(";") if t.strip()]
+    names = [t.split("=", 1)[0] for t in toks]
+    bad = [t for t in toks if "aviso(" in t or "falla(" in t or ":aviso" in t or ":falla" in t
+           or t.startswith("hub_observado=")]
+    return ";".join(names), ";".join(bad)
+
+
 def row_assumptions(r: dict, ctx: dict) -> str:
     """Columna ``supuestos`` (REDISENO_SECCION8 §8.4): ``token=estado`` separados por «;», solo
     los que la fila usa según su clase y su base (§8.1–8.2)."""

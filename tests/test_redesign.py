@@ -1149,3 +1149,18 @@ def test_factor_positivity_guard():
     out2 = hyp._axis_inputs(Xc, Xd, fm, names, s, t, 0, {i: {(i, 1)} for i in range(30)},
                             "timeseries", TAU)
     assert np.isfinite(out2["dep_p_factores"]) and out2["_fac_ok"]
+
+
+def test_split_assumptions_columns():
+    """IT8b-4: supuestos_requeridos y diagnosticos_fallidos salen de la columna supuestos."""
+    from causal_pipeline import plan
+    s = ("markov=nv;fidelidad=nv;ruido_blanco=aviso(LB p=0.003);solapamiento=falla(R2=0.95);"
+         "alternativas=no_linealidad:aviso,cambio_mecanismo_t:ok;hub_observado=X3(ρ=0.93): si X3 solo "
+         "indica una causa no medida, esta arista puede ser confusión;confusor_no_descartado")
+    req, bad = plan.split_assumptions(s)
+    assert req.split(";") == ["markov", "fidelidad", "ruido_blanco", "solapamiento", "alternativas",
+                              "hub_observado", "confusor_no_descartado"]
+    assert [b.split("=", 1)[0] for b in bad.split(";")] == ["ruido_blanco", "solapamiento",
+                                                             "alternativas", "hub_observado"]
+    assert plan.split_assumptions("ninguno: no se afirma ninguna relación") == ("", "")
+    assert plan.split_assumptions("markov=nv;linealidad=ok") == ("markov;linealidad", "")

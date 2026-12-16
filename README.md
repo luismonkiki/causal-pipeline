@@ -224,6 +224,10 @@ Qué más entrega para leer las clases:
   RESET, quiebre en los residuos, R² de s dado los controles, |ρ| de innovaciones), `falla(...)`
   o `nv` (no verificable con los datos: Markov, fidelidad, ausencia de selección, error de
   medición). Un `aviso` todavía **no** cambia la clase (pendiente, ver DESVIACIONES).
+- `supuestos_requeridos` y `diagnosticos_fallidos` (por fila, esquema `hyp-2.1`): salen de
+  `supuestos`. La primera lista los nombres de todos los supuestos que la fila usa; la segunda,
+  los tokens cuyo diagnóstico da `aviso(...)` o `falla(...)` y las advertencias de hub observado.
+  Vacías en la clase 5.
 - `plan_medicion` y `plan.json` («qué medir después»): perfil del confusor que anularía la
   relación (RV y cuántas veces más fuerte que la covariable observada más fuerte), huella del
   factor (series cargadas, fechas de los choques grandes, dominio más correlacionado), cuántas
@@ -232,7 +236,7 @@ Qué más entrega para leer las clases:
 Cifras medidas en el banco H2 (5 semillas, `causal-pipeline bench --level H2`):
 {H2_CIFRAS}
 
-### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.0`)
+### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.1`)
 
 Para buscar relaciones no estudiadas sin marco teórico, `generate_hypotheses` produce
 **hipótesis** con un mapa de identificación: tres ejes independientes y una clase derivada

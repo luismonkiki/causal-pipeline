@@ -611,6 +611,16 @@ Especificación: `work/theory/REDISENO_PIPELINE.md` §1.2–1.3, §3, §4.4–4.
 - **Desviaciones de ejecución (para caber en ~25 min con 2 núcleos):** `latent_check=False` y
   `split_halves=False` (solo afectan columnas informativas o deprecadas); `n_bootstrap` = 20
   (5 con p ≥ 30); 2 procesos (`CAUSAL_H2_WORKERS`).
+- **IT8b-1/2 (Windows).** Todas las lecturas y escrituras de texto llevan `encoding="utf-8"` (regla
+  ruff PLW1514, preview explícito) y la CLI fuerza stdout/stderr a UTF-8: sin esto, 11 pruebas y
+  `--help` fallaban en Windows sin `PYTHONUTF8=1`.
+- **IT8b-3 (H10′, decisiones de Luis).** NO_EVALUABLE si falla o no corre cualquier caso de origen,
+  si la clase 1 tiene < 5 relaciones o si no hay espurias por latente. Correcta = existe y con la
+  dirección (y el rezago, en series) correctos; H4 contaba pares adyacentes sin dirección y se
+  corrigió. La precisión por solo existencia se reporta como INFO (no P0). Una espuria por latente
+  nunca es un par conectado en la verdad.
+- **IT8b-4 (`hyp-2.1`).** Columnas `supuestos_requeridos` y `diagnosticos_fallidos`, derivadas de
+  `supuestos`, para cumplir la skill de auditoría de supuestos sin cambiar el formato de §8.4.
 - **Interpretaciones de §6:** HF2 usa el generador `hub_var` de 8a con su rezago por defecto (1); §6 no
   fija el rezago y el rezago 0 ya lo cubre `test_factor_hub_guard`; HF1 exige el factor con ≥ 8 de 10
   cargadas en 5/5 semillas; HN2 = pares gaussianos (confusor, causa directa, cadena) más el SCM
