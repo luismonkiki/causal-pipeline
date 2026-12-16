@@ -408,9 +408,9 @@ def realistic32(seed, T=360, burn=200):
     N = T + burn
     auto = rng.uniform(0.3, 0.7, p)
     coef = {}
-    for (s, t, l) in REAL32_PLANTED:
+    for (s, t, l) in sorted(REAL32_PLANTED):  # sorted: los sets de str dependen de PYTHONHASHSEED
         coef[(ix[s], ix[t], l)] = 0.35
-    for (s, t, l) in REAL32_WITHIN:
+    for (s, t, l) in sorted(REAL32_WITHIN):
         coef[(ix[s], ix[t], l)] = rng.uniform(0.3, 0.5) * rng.choice([-1, 1])
     L = np.zeros(N)
     eL = rng.standard_normal(N)

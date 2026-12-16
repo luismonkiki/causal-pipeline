@@ -200,6 +200,9 @@ def estimate_dml(
         f"folds={n_folds}, rep={n_rep}"
     )
 
+    # IT8b-8: DoubleML parte las muestras con el estado global de np.random; sin semilla
+    # explícita el resultado dependía de lo que se consumió antes (y de PYTHONHASHSEED).
+    np.random.seed(int(cfg.get("seed", 0)))
     # Crear modelo DML
     if model_class == "PLR":
         dml_model = dml.DoubleMLPLR(
@@ -493,7 +496,8 @@ def estimate_over_compatible_dags(
 
             backdoor_vars = id_result.get("backdoor_vars", []) or []
             # El conjunto de ajuste VACÍO es válido (p. ej. T sin padres) [Aud#7]
-            controls = [v for v in backdoor_vars if v in data.columns]
+            # sorted: dowhy devuelve el conjunto en un orden que depende de PYTHONHASHSEED
+            controls = sorted(v for v in backdoor_vars if v in data.columns)
             all_adjustment_sets.append(sorted(controls))
 
             if controls:

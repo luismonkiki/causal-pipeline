@@ -160,3 +160,23 @@ def test_cli_help_without_utf8_mode():
                            env=env, timeout=120)
         assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
         assert "validación".encode("utf-8") in r.stdout or args == ["--help"]
+
+
+def test_hash_seed_independence(tmp_path):
+    """IT8b-8: el generador realista (sets de str) y el conjunto de ajuste de A12 (dowhy) no
+    dependen de PYTHONHASHSEED. Se corre en subprocesos con dos semillas de hash."""
+    import os
+    import subprocess
+    import sys
+    code = ("import hashlib, warnings; warnings.simplefilter('ignore');"
+            "from causal_pipeline.benchmarks import hgen, level_a;"
+            "x = hgen.realistic32(0).to_numpy().tobytes();"
+            "r = level_a.case_A12(1)[1].value;"
+            "print(hashlib.md5(x).hexdigest(), repr(r))")
+    outs = []
+    for s in ("0", "12345"):
+        env = dict(os.environ, PYTHONHASHSEED=s)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, env=env, timeout=600)
+        assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+        outs.append(r.stdout.strip())
+    assert outs[0] == outs[1]
