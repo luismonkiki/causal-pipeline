@@ -254,14 +254,17 @@ def factor_exclusion(t: int, parents: dict[int, set[Spec]]) -> tuple[int, ...]:
     return tuple(sorted(out))
 
 
-def one_sided_p(r: float, dof: int, sigma: float) -> float:
-    """p⁺ = Φ̄(σ·z) con z = atanh(r)·√gl (Fisher); σ = signo esperado (de D). σ = 0 o NaN ⇒ 1."""
+def one_sided_p(r: float, dof: int, sigma: float, r0: float = 0.0) -> float:
+    """p⁺ = Φ̄(√gl·(atanh(σr) − atanh(max(0, σr0)))) (Fisher); σ = signo esperado (de D).
+    σ = 0 o NaN ⇒ 1. ``r0`` = 0 es la nula usual ρ = 0."""
     if dof < 1 or not np.isfinite(r):
         return float("nan")
     if not np.isfinite(sigma) or sigma == 0:
         return 1.0
-    z =float(np.arctanh(np.clip(r, -0.999999, 0.999999)) * math.sqrt(dof))
-    return float(stats.norm.sf(np.sign(sigma) * z))
+    sg = float(np.sign(sigma))
+    z0 = float(np.arctanh(min(max(0.0, sg * float(r0)), 0.999999)))
+    z = float(np.arctanh(np.clip(sg * r, -0.999999, 0.999999)))
+    return float(stats.norm.sf((z - z0) * math.sqrt(dof)))
 
 
 # ── Ejes y clases (R51, R52′) ────────────────────────────
@@ -983,8 +986,11 @@ def _placebo_shift(Xc: np.ndarray, des: EdgeDesign, r_obs: float, mode: str, K: 
     return (1 + cnt) / (K + 1)
 
 
-def _dep_p(Xc: np.ndarray, Xd: np.ndarray, designs: list[EdgeDesign]) -> float:
-    """p de la intersección-unión unilateral (R52′ + R57); σ = signo del primer diseño en D."""
+def _dep_p(Xc: np.ndarray, Xd: np.ndarray, designs: list[EdgeDesign], r0: float = 0.0) -> float:
+    """p de la intersección-unión unilateral (R52′ + R57); σ = signo del primer diseño en D.
+
+    ``r0`` (8b, guardia de factores): correlación parcial que deja bajo la nula el error de
+    medida del puntaje de factor. La nula pasa a ser σ·ρ ≤ max(0, σ·r0)."""
     y, x, Z, _ = designs[0].build(Xd)
     sigma = np.sign(_std_coef(y, x, Z)) if len(y) > Z.shape[1] + 3 else np.nan
     ps = []
@@ -993,7 +999,7 @@ def _dep_p(Xc: np.ndarray, Xd: np.ndarray, designs: list[EdgeDesign]) -> float:
         if len(y) < MIN_OBS_PER_PARAM * (Z.shape[1] + 2):
             return float("nan")
         r_, _, dof = parcorr_test(y, x, Z)
-        ps.append(one_sided_p(r_, dof, sigma))
+        ps.append(one_sided_p(r_, dof, sigma, r0))
     return float(max(ps))
 
 
@@ -1025,7 +1031,11 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
         c0 = list(range(p0, p0 + fm.k))
         cl = list(range(p0 + fm.k, p0 + 2 * fm.k))
         dsf = [with_factors(d, c0, mode, tau_max, lagged_cols=cl) for d in designs]
-        out["dep_p_factores"] = _dep_p(Xc_a, Xd_a, dsf)
+        # 8b: con rezago 0 y s, t cargadas, F(t) es un proxy ruidoso del latente y deja una
+        # correlación parcial r0 ≠ 0 bajo la nula (confusión residual por error de medida).
+        r0 = fm.proxy_residual_corr(s, t, excl0) if lag == 0 else 0.0
+        out["_r0_factor"] = r0
+        out["dep_p_factores"] = _dep_p(Xc_a, Xd_a, dsf, r0)
         # 8b (positividad, REDISENO_SECCION8 §8.3.8): si F(t) y el resto de Z reproducen a s
         # (R² ≥ POSITIVITY_R2, p. ej. cuando la exclusión de t y sus descendientes deja F(t) casi
         # igual a s), el diseño con factores no informa: su p sería ruido numérico.

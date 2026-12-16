@@ -1,0 +1,62 @@
+"""8b: guardia de factores — nula corregida por el error de medida del puntaje de factor."""
+import numpy as np
+from scipy import stats
+
+from causal_pipeline.factors import estimate_factors, var_innovations
+from causal_pipeline.hypotheses import one_sided_p
+
+
+def _latent_panel(seed, p=30, k=10, T=1000):
+    rng = np.random.default_rng(seed)
+    lam = np.zeros(p)
+    lam[:k] = rng.uniform(0.5, 1.0, k) * rng.choice([-1, 1], k)
+    L = np.zeros(T)
+    X = np.zeros((T, p))
+    e = rng.standard_t(5, (T, p))
+    eL = rng.standard_t(5, T)
+    for t in range(1, T):
+        L[t] = 0.8 * L[t - 1] + eL[t]
+        X[t] = 0.3 * X[t - 1] + e[t] + lam * L[t]
+    return X
+
+
+def test_one_sided_p_shift_reduces_to_usual():
+    assert one_sided_p(0.1, 500, 1.0) == one_sided_p(0.1, 500, 1.0, 0.0)
+    assert one_sided_p(0.1, 500, 1.0, 0.08) > one_sided_p(0.1, 500, 1.0)
+    # r0 de signo contrario a σ no relaja ni endurece: la nula sigue en 0
+    assert one_sided_p(0.1, 500, 1.0, -0.08) == one_sided_p(0.1, 500, 1.0)
+
+
+def _emp_partial(Uz, fm, s, t, excl):
+    keep, W = fm.loadings(excl)
+    F = Uz[:, keep] @ W
+    Q = np.column_stack([np.ones(len(F)), F])
+    ra = Uz[:, s] - Q @ np.linalg.lstsq(Q, Uz[:, s], rcond=None)[0]
+    rb = Uz[:, t] - Q @ np.linalg.lstsq(Q, Uz[:, t], rcond=None)[0]
+    return float(stats.pearsonr(ra, rb)[0])
+
+
+def test_proxy_residual_matches_empirical_partial():
+    """r0 analítico ≈ correlación parcial empírica de dos cargadas dado F (sin arista), y crece
+    cuando la exclusión de t y de sus «descendientes» deja a F(t) con pocos indicadores."""
+    X = _latent_panel(1)
+    Xz = (X - X.mean(0)) / X.std(0)
+    fm = estimate_factors(Xz, [f"X{i}" for i in range(30)], 1)
+    assert fm.k == 1
+    U = var_innovations(Xz, 1)
+    Uz = (U - U.mean(0)) / U.std(0)
+    small, big = (1,), (1, 2, 3, 4, 5, 6, 7, 8)
+    r_small = [abs(fm.proxy_residual_corr(s, 1, small)) for s in (0, 9)]
+    r_big = [abs(fm.proxy_residual_corr(s, 1, big)) for s in (0, 9)]
+    assert np.mean(r_big) > np.mean(r_small)
+    for excl in (small, big):
+        for s in (0, 9):
+            r0 = fm.proxy_residual_corr(s, 1, excl)
+            assert abs(_emp_partial(Uz, fm, s, 1, excl) - r0) < 3 / np.sqrt(len(Uz))
+
+
+def test_proxy_residual_zero_outside_factor():
+    X = _latent_panel(2)
+    fm = estimate_factors((X - X.mean(0)) / X.std(0), [f"X{i}" for i in range(30)], 1)
+    assert fm.proxy_residual_corr(20, 21, (21,)) == 0.0
+    assert fm.proxy_residual_corr(0, 21, (21,)) == 0.0

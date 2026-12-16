@@ -187,6 +187,7 @@ class FactorModel:
     _W: np.ndarray | None = field(default=None, repr=False)
     _loaded: np.ndarray | None = field(default=None, repr=False)
     load_corr: np.ndarray | None = field(default=None, repr=False)  # (p, k) corr(u_i, f_m) en D
+    _lam: np.ndarray | None = field(default=None, repr=False)  # (p, k) cargas de un factor (ejes principales)
     _cache: dict = field(default_factory=dict, repr=False)
 
     @property
@@ -209,6 +210,31 @@ class FactorModel:
         """Puntajes (T, k) de los niveles Xz (ya estandarizados) sin las filas ``exclude``."""
         keep, W = self.loadings(exclude)
         return Xz[:, keep] @ W
+
+    def proxy_residual_corr(self, s: int, t: int, exclude: tuple[int, ...] = ()) -> float:
+        """8b (guardia de factores): correlación parcial ρ(u_s, u_t | F) que deja el error de
+        medida del puntaje F bajo la nula «sin arista s—t». Con el modelo de factores de las
+        innovaciones Σ = ΛΛᵀ + Ψ (Λ por ejes principales en las series cargadas de cada factor,
+        Ψ = 1 − diag(ΛΛᵀ)) y F = Wᵀu con los mismos pesos y exclusiones que ``scores``, es la
+        correlación parcial analítica de (s, t) dado F. Un F perfecto da 0; un proxy ruidoso
+        deja ≈ λ_sλ_t·Var(L | F). 0 si s o t no cargan en ningún factor usado."""
+        if not self.available or self._lam is None:
+            return 0.0
+        lam = self._lam
+        if not (np.any(lam[s] != 0) and np.any(lam[t] != 0)):
+            return 0.0
+        keep, W = self.loadings(exclude)
+        Wf = np.zeros((lam.shape[0], W.shape[1]))
+        Wf[keep] = W
+        S = lam @ lam.T
+        S[np.diag_indices_from(S)] = 1.0
+        idx = [s, t]
+        Sxx = S[np.ix_(idx, idx)]
+        Sxf = S[idx] @ Wf
+        Sff = Wf.T @ S @ Wf
+        C = Sxx - Sxf @ np.linalg.pinv(Sff) @ Sxf.T
+        d = math.sqrt(max(C[0, 0] * C[1, 1], 1e-12))
+        return float(C[0, 1] / d)
 
     def innovation_scores(self, X: np.ndarray) -> np.ndarray:
         """(T−τ, k): serie de cada factor de innovaciones en una muestra X (estandarizada), con
@@ -250,6 +276,30 @@ def _loaded_mask(Uz: np.ndarray, W: np.ndarray) -> np.ndarray:
     Fz = Uz @ W
     c = np.abs(Uz.T @ Fz) / (len(Uz) * np.maximum(Fz.std(0), 1e-12))
     return c >= LOADED_CORR
+
+
+def _principal_axis(R: np.ndarray, iters: int = 50) -> np.ndarray:
+    """Cargas de UN factor (ejes principales iterados) de una matriz de correlación R."""
+    h = np.clip(1 - 1 / np.diag(np.linalg.pinv(R)), 0.05, 0.995)   # comunalidades iniciales (SMC)
+    lam = np.zeros(len(R))
+    for _ in range(iters):
+        Rr = R.copy()
+        Rr[np.diag_indices_from(Rr)] = h
+        w, V = np.linalg.eigh(Rr)
+        lam = V[:, -1] * math.sqrt(max(w[-1], 0.0))
+        h = np.clip(lam ** 2, 0.05, 0.995)
+    return lam * np.sign(lam.sum() or 1.0)
+
+
+def _factor_loadings(Uz: np.ndarray, loaded: np.ndarray) -> np.ndarray:
+    """(p, k): cargas λ de cada factor usado, por ejes principales en sus series cargadas (0 en
+    las demás). Signo alineado con la correlación serie–factor."""
+    lam = np.zeros(loaded.shape)
+    for m in range(loaded.shape[1]):
+        L = np.flatnonzero(loaded[:, m])
+        if len(L) >= 3:
+            lam[L, m] = np.abs(_principal_axis(np.corrcoef(Uz[:, L], rowvar=False)))
+    return lam
 
 
 def _observed_generator(Uz: np.ndarray, v: np.ndarray, names: list[str], j: int,
@@ -338,6 +388,7 @@ def estimate_factors(Dz: np.ndarray, names: list[str], tau: int, *, timeseries: 
     fm._W = Vu[:, keep_f]
     fm._loaded = _loaded_mask(Uz, fm._W)
     fm.load_corr = _load_corr(Uz, fm._W)
+    fm._lam = _factor_loadings(Uz, fm._loaded) * np.sign(fm.load_corr)
     fm.k = len(keep_f)
     skipped = "; ".join(
         f"factor {o['factor']} saltado: "
