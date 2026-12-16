@@ -146,3 +146,17 @@ def test_run_cases_marks_sources(monkeypatch):
     monkeypatch.setitem(level_h.CASES, "H1", boom)
     report.run_cases("H", cases=["H1"])
     assert level_h2.SOURCE_STATUS == {"H1": "error"}
+
+
+def test_cli_help_without_utf8_mode():
+    """IT8b-2: la ayuda (con acentos) no truena con la salida redirigida y sin modo UTF-8."""
+    import os
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    env["PYTHONUTF8"] = "0"
+    for args in (["--help"], ["bench", "--help"]):
+        r = subprocess.run([sys.executable, "-m", "causal_pipeline.cli", *args], capture_output=True,
+                           env=env, timeout=120)
+        assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
+        assert "validación".encode("utf-8") in r.stdout or args == ["--help"]

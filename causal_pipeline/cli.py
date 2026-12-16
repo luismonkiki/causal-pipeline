@@ -255,6 +255,21 @@ def stage_8_robustness(
 
 # ─── CLI ──────────────────────────────────────────────────
 
+def _utf8_streams() -> None:
+    """IT8b-2: en Windows, con la salida redirigida, stdout/stderr usan cp1252 y los acentos del
+    texto en español rompen la línea de comandos (p. ej. ``--help``). Se fuerzan a UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if enc != "utf8" and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):  # flujo ya cerrado o no reconfigurable: se deja igual
+                pass
+
+
+_utf8_streams()
+
+
 @click.group()
 def main():
     """Pipeline de Causalidad Defendible."""
