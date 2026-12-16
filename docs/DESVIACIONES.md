@@ -321,6 +321,225 @@ BOSS a empates (sugerencia S1 del REVISOR).
   sube el nivel de evidencia (con el diagnóstico completo solo `no_descartado` resta; con el diagnóstico local ninguna marca resta, REV7-3), así que el riesgo es de lectura. La
   corrección de fondo es el eje C del rediseño (iteración 8), que sustituye a `confusor_check`.
 
+### Iteración 8a (rediseño: R51, R57, R53, R54, R65, R52′)
+
+Especificación: `work/theory/REDISENO_PIPELINE.md` §1, §4, §5.1 e INFORME_TEORICO addendum 02.
+`work/theory/VERIFICACION_IT8.md` **no existía** al fijar los umbrales de la guardia: se
+eligieron con simulación propia (`runs/it8a/sim_guard*.py`, `sim_confirm.py`).
+
+**Qué cambió (esquema `hyp-2.0`).**
+
+- **R52′.** La escalera 0–4 deja de ordenar y clasificar. Nuevas columnas: `clase` (1–5),
+  `clase_label`, `eje_A`, `eje_B`, `eje_C`, `dep_p`/`dep_q` (eje A), `dep_p_factores`/
+  `dep_q_factores`, `effect_factores`. `rank_evidence` ordena por clase (§4).
+  `evidence_level`/`evidence_label`/`evidence_reasons` quedan **un ciclo** como columnas
+  deprecadas con la definición de hyp-1.0 congelada (p bilateral del diseño de R37, sin
+  intersección-unión ni factores, y el adelanto como puerta del nivel 3). Motivo: los P0 del
+  banco H se definen sobre esa columna; congelarla los mantiene comparables hasta el banco H2.
+- **Eje A.** p unilateral Φ̄(σ·z) con σ = signo del coeficiente en D (mismo diseño, D con la
+  misma transformación que C); intersección-unión (R57); BY sobre la familia de candidatas que
+  no son artefacto. `artefacto[...]` = `deterministic`, `prior_violation` o
+  `estacionalidad_comun` (§1.1: «determinista, estacional, prior»). **Desviación:** el placebo
+  de desfase no entra en el eje A (§1.1 no lo lista; R52 antiguo lo metía en un max dentro de
+  BY, y con `n_placebo = 99` su p mínimo 0.01 haría el eje A casi inalcanzable con ≥ 20
+  candidatas). Sigue en `placebo_shift_p` y en la columna deprecada.
+- **Eje C (solo P0).** Con F1: `descartada[factores]` si la arista replicada sobrevive al
+  ajuste (BY sobre `dep_p_factores` en la misma familia), `indicada[factores]` si no; sin F1,
+  `no_distinguible`. No hay otras fuentes (R68–R71 son P1). Las banderas de D
+  (`bidireccional_pag`, `posible_confusor`) no entran en el eje C.
+- **Clases.** Primera regla que se cumple en el orden 5 (A ≠ replicada) → 2 (C = indicada) →
+  4 (B = ninguna) → 1 (C = descartada) → 3. Con A = replicada, B = ninguna y C = indicada gana
+  la clase 2 (las reglas de §1.2 se solapan ahí). `test_classes_table` tiene las 18
+  combinaciones 3 (A) × 2 (B con/sin base) × 3 (C) más 4 filas con otras bases de B: la
+  especificación dice «16 combinaciones», que no corresponde a ningún producto de los
+  cardinales de los ejes.
+- **R51.** `direction_basis`: `lingam` si algún algoritmo de la familia LiNGAM apoya la
+  arista (`algorithms`), `cpdag` en el resto de las `-->` contemporáneas, `prior` con
+  `required`/`oriented_by_prior`. Para `o->` el texto no usa la flecha (R51 pedía «s → t o
+  causa común», incompatible con su propio test, que prohíbe «→» en toda fila no `-->`); dice
+  «dirección no identificada; o bien una causa la otra, o bien hay causa común».
+- **R57.** `test_collider_misoriented` usa 20 semillas y ≥ 17/20 en vez de 10 y ≥ 9/10: bajo
+  la lógica correcta p_conf es el p de una nula verdadera, P(p ≥ 0.05) = 0.95 por semilla, y
+  «≥ 9/10» falla por azar con probabilidad 0.09 (medido con las semillas 0–29: 26/30).
+- **R53.** `reverse_granger_p` (= `placebo_lead_p`); la bandera `retroalimentacion_o_confusor`
+  pasa a `retroalimentacion` (solo informa). `firma_simetrica` (§4.2c): Granger inversa con
+  p < 0.05 y |ρ| > 0.3 entre las innovaciones VAR(τ) de s y t en D; baja un puesto dentro de
+  la clase.
+- **R54.** Fórmulas cerradas de Cinelli y Hazlett en `causal_pipeline/sensitivity.py`; los 7
+  valores de referencia de PySensemakr 0.0.8 se reproducen a < 1e-6 (`test_sensitivity_golden`).
+  La rama f_q > 1/f_c de RV_{q,α}, que ninguna referencia toca, se verifica con un caso
+  calculado a mano (t = 60, gl = 100) y la referencia del confusor con statsmodels. La
+  sensibilidad usa el diseño final (con factores si F1 está disponible). `p_R54` no se calcula
+  (servía a la escalera R52 antigua).
+- **R65.** `causal_pipeline/factors.py`. Desviaciones respecto de §5.1:
+  1. **Ahn–Horenstein sin el autovalor ficticio μ₀** (k ≥ 1 siempre en niveles): con μ₀, k = 4
+     cargadas en p = 30 casi nunca se detecta; la existencia del factor la decide la guardia.
+     Bai–Ng IC_p2 se calcula y se usa si la razón de AH no es finita. F1 exige p ≥ 10.
+  2. **Guardia corregida** (la de §5.1, «VAR(1), razón > 1.5», no protege al hub con rezago 2:
+     1.0 de falsos factores en la tabla siguiente, columna VAR(1)). Se usa VAR(τ) con
+     τ = `tau_max` efectivo (≥ 1), razón ER > **1.3** y la **serie dominante**: si
+     |corr(factor de innovaciones, u_j)| ≥ **0.75** y las innovaciones de las demás series
+     cargadas (|corr| ≥ 0.3) quedan esféricas tras quitarles u_j (Bartlett, p > **0.001**),
+     el factor es un hub observado. Ni la correlación sola ni la esfericidad sola bastan: un
+     latente con cargas fuertes tiene |corr| 0.90–0.95 con alguna serie (como el hub), y la
+     esfericidad «cruda» rechaza en ~45 % de las nulas por la selección de series cargadas.
+  3. **Puntajes por arista:** F(t) se calcula sin t ni sus hijos contemporáneos de D (si no,
+     Z contiene una combinación del propio objetivo: con k = 4 la arista verdadera X25 → X3 se
+     atenúa a 0.64–0.72 de su valor, `test_factor_scores_exclude_target`); F(t−1)…F(t−τ) con
+     todas las cargas (t(t−k) ya está en Z). Incluir a s en F(t) es lo que permite k = 4:
+     excluir s y t de todo el factor dejaba 0.36 de espurias replicadas con k = 4.
+  4. **`discover` no recibe los factores como tier 0.** El mecanismo existe
+     (`PriorKnowledge.tiers`, por defecto solo en rezago 0), pero (a) la clase 2 se define
+     como «se replica sin factores y no con ellos», que exige que la espuria siga siendo
+     candidata; con factores en E3 desaparecería antes de C y el «factor común descubierto»
+     no se vería nunca; (b) habría que añadir columnas F a `res.variables` y a C antes de
+     confirmar. Los factores están solo en la confirmación. Pendiente de decisión del teórico.
+
+**Simulación de la guardia** (`runs/it8a/sim_guard.py 60`, `sim_guard2.py`; p = 30, T = 1000,
+D = primeras 500, τ = 2, ruido t5; 60 réplicas por fila; hub X0 → X1..X9 con ±U(0.4, 0.8);
+latente AR(0.8) con cargas ±U(0.5, 1.0), «fuerte» ±U(1.5, 2.5)):
+
+| Caso | ER innovaciones (mediana; q10–q90) | máx \|corr\| (mediana) | Esfericidad p ≤ 0.001 | k > 0 con la guardia | k > 0 con VAR(1) |
+|---|---|---|---|---|---|
+| AR(1) independientes | 1.07 (1.05–1.10) | 0.49 | 0.03 | 0/60 | 0/60 |
+| Hub, rezago 0 | 2.75 (2.43–3.04) | 0.92 | 0.00 | **0/60** | 0/60 |
+| Hub débil ±U(0.2, 0.4), rezago 0 | mín 1.37 | mín 0.80 | 0.00 | — (dominado) | — |
+| Hub, rezago 1 | 1.07 (1.05–1.11) | 0.48 | 0.02 | **0/60** | 0/60 |
+| Hub, rezago 2 | 1.07 (1.05–1.11) | 0.48 | 0.03 | **0/60** | **60/60** |
+| Latente k = 2 | 1.10 (1.06–1.17) | 0.69 | 0.05 | 0/60 | 0/60 |
+| Latente k = 4 | 1.57 (1.40–1.69); mín 1.36 | 0.78 | 1.00 | **60/60** | 60/60 |
+| Latente k = 4, cargas fuertes | 2.37 | 0.93 | 1.00 | 60/60 | 60/60 |
+| Latente k = 10 | 3.11 (2.75–3.44) | 0.76 | 1.00 | 60/60 | 60/60 |
+| Latente k = 10, cargas fuertes | 5.86 | 0.93 | 1.00 | 60/60 | 60/60 |
+| Latente k = 20 | 5.94 | 0.75 | — | 60/60 | 60/60 |
+
+Lectura: con la razón de §5.1 (1.5) el latente k = 4 solo se detecta en ~60 % (mediana 1.57);
+el máximo de las nulas es 1.14 y el del latente k = 2 1.22, de ahí 1.3.
+
+**Tasas en la confirmación** (`runs/it8a/sim_confirm.py 20`; MCI con padres observados
+oráculo, BY sobre las aristas probadas; «replicada» = clase 1 o 3):
+
+| Caso | Sin factores | Factores con guardia | Factores sin guardia |
+|---|---|---|---|
+| Latente k = 10: espurias entre cargadas (90 por réplica) | 0.956 | **0.001** | 0.001 |
+| Latente k = 10: verdaderas (X21 → X20, X0 → X22) | 1.00 | **1.00** | 1.00 |
+| Latente k = 4: espurias (12 por réplica) | 0.975 | **0.050** | 0.050 |
+| Latente k = 4: verdaderas | 1.00 | **1.00** | 1.00 |
+| Hub rezago 0: aristas del hub | 1.00 | **1.00** (clase 3) | 0.98 (mín 0.89; clase 1 bajo un latente falso) |
+| Hub rezago 1 | 1.00 | **1.00** (clase 3) | 0.99 (mín 0.89) |
+| Hub rezago 2 | 1.00 | **1.00** (clase 3) | 1.00 (clase 1) |
+
+Con los puntajes por arista (punto 3) el hub sobrevive casi siempre aun sin guardia; lo que
+la guardia evita es declarar `descartada[factores]` (clase 1) por un factor que no existe. Por
+eso `test_factor_hub_guard` exige además k = 0 y clase 3. Las cifras de §2.1 (0.12 y 0.09 con
+factor; 0.08 del hub sin guardia) no se reproducen exactamente porque los scripts r02b/r03b no
+se recuperaron y aquí F(t) excluye al objetivo.
+
+**Mutantes** (`runs/it8a/mutants.py`, `tests/test_redesign.py`): 21 de 22 mueren. Sobrevive
+M20 (quitar F(t−1)…F(t−τ) y dejar solo F(t)): con los DGP de §2.1 el confusor de
+s(t−ℓ) → t(t) queda bloqueado por F(t) y los rezagos propios, y los factores rezagados no
+cambian ninguna tasa medible. Se conservan porque §5.1 los pide.
+
+### Correcciones tras la revisión de 8a (`work/iter/review_08a.md`)
+
+Scripts y salidas: `runs/it8a_fix/`. Los escenarios «teo» son el DGP del teórico
+(`r_factor_common.simulate`, portado a `hgen.factor_mixed`), corridos con el script del revisor
+`r8a_guard_theorist_dgp.py` sobre el paquete (padres oráculo, q = 0.05, τ = 2, R = 40).
+
+- **B1 (factor usado = factor validado).** Las cargas salen de los factores de las
+  **innovaciones** VAR(τ) que pasan la guardia (antes: PC de niveles `V[:, :k]`), y un factor
+  observado se **salta** (`continue`) en lugar de cortar (`k = j; break`). La exclusión por
+  arista quita filas de esas cargas, sin reestimar. **Desviación respecto del prototipo del
+  revisor:** las cargas se restringen a las series *cargadas* en el factor (|corr| ≥ 0.3; el
+  resto vale 0). Con todas las filas, una fuente s no cargada recibe carga de ruido a través de
+  su hijo contemporáneo t cargado y F(t) la contiene: el efecto verdadero X25(t) → X3 se
+  atenuaba a 0.73 (8 semillas; `test_factor_scores_exclude_target` exige ≥ 0.85); con la
+  restricción, 0.93 (rezago 1: 0.94).
+
+  | Escenario (teo, R = 40) | Antes: espurias 1/3 (clase 1) | Prototipo | Ahora |
+  |---|---|---|---|
+  | Mixto ℓ=2, b=.8, k=4 | 0.89 (0.89) | 0.10 | **0.06 (0.02)** |
+  | Mixto ℓ=0, b=.8, k=10 | 0.58 (F1 usado 0.38) | 0.03 | **0.06 (0.04)**, F1 usado 0.98 |
+  | Mixto ℓ=0, b=.5, k=10 | 0.13 | 0.02 | 0.00 |
+  | Mixto ℓ=2, b=.5, k=10 | 0.04 | 0.00 | 0.00 |
+  | Latente k=4 | 0.18 | 0.08 | 0.02 |
+  | Latente k=10, cargas dinámicas | 0.24 | 0.12 | 0.12 |
+  | Proxy λ=1.5, k=4 | 0.23 | 0.19 | 0.18 (clase 1: 0.16) |
+  | Proxy λ=2, k=10 | 0.04 | — | 0.14 (clase 1: 0.03; F1 usado 0.88, ver M2) |
+
+  Hubs (rezago 0/1/2, b = .3/.5/.8, 4 o 9 hijos): F1 usado 0.00 y aristas del hub en
+  clases 1/3: 1.00. Verdaderas E1–E5: 1.00 en todos los escenarios. DGP del programador
+  (`--coder`, R = 20): k = 4: 0.02; k = 10: 0.00; hubs sin cambio. `r8a_mixed_diag.py 40`:
+  mixto ℓ=2, b=.8, k=4 ⇒ espurias en clase 1 **0.02** (antes 0.89).
+- **M1 (decisión del gerente, pendiente de confirmación del teórico).** Con F1, el eje A usa
+  `dep_p_A` = min(1, 2·min(p_sin, p_con)) antes de BY (columna nueva `dep_p_A`; `dep_q` es su
+  q). Un diseño «rechaza» si min(1, 2·p) ≤ q·R/(m·c_m), el umbral de BY del eje A. Rechaza el
+  diseño con factores (solo o con el otro) ⇒ `descartada[factores]`; solo el diseño sin
+  factores ⇒ `indicada[factores]`. Sin F1 nada cambia (`dep_p_A` = `dep_p`). Latente k = 20
+  (`r8a_masked_true.py`): verdaderas en clase 5 **0/200** (antes 32/200). FDR:
+  `test_fdr_axis_A_two_designs` (500 réplicas, z de los dos diseños con correlación 0.8) y
+  pares nulos en clases 1/3 ≤ 0.03 en todos los escenarios teo. `dep_q_factores` queda como
+  información (BY del diseño con factores solo).
+- **M2 (cadenas observadas).** La decisión del gerente («selección hacia delante de hasta 3
+  innovaciones observadas; R² ≥ 0.75 del factor ⇒ observado») **no separa** cadenas de
+  latentes (`runs/it8a_fix/sim_obsset.py 20`):
+  - leída literalmente (R² del factor completo), mata a todos los latentes: R² mediano 0.80–0.97
+    en k = 4, 10, 20 (un componente principal es casi una combinación de pocas series cuando el
+    latente carga en pocas);
+  - con el factor calculado sin S, los latentes llegan a 0.76 (k = 20, proxy, cargas fuertes)
+    y la cadena c = 0.7 baja a 0.53: ningún umbral deja F1 usado ≤ 0.10 en la cadena sin
+    quitar el latente k = 10 (máx 0.71).
+
+  Se implementó en su lugar un criterio de **conjunto observado** con el mismo propósito:
+  entre las series cargadas del factor, fracción de pares (|ρ_ab| ≥ 0.2) cuya correlación
+  anula una sola serie observada m (min_m |ρ_ab·m|/|ρ_ab| ≤ 0.25). Un latente con indicadores
+  ruidosos no anula ningún par (ρ_ab·m/ρ_ab ≈ 1 − l_m² > 0.5); una cadena o un hub anulan casi
+  todos los no adyacentes. Fracción (`sim_sep.py 20`): latentes k = 4/10/20, dinámicos y
+  fuertes ≤ 0.17 (k = 4 solo tiene 6 pares); proxy λ = 2: 0.04–0.42; cadenas c = 0.7:
+  0.43–0.74; c = 0.9: ≥ 0.78; c = 0.5: 0.00–0.47. Umbral **0.40** (≥ 3 pares), elegido con
+  `sim_used.py 40` (F1 usado):
+
+  | Escenario | sin criterio | 0.30 | **0.40** | 0.50 |
+  |---|---|---|---|---|
+  | Cadena c=.7, L=12, tabular / series ℓ=0 | 1.00 / 1.00 | 0.00 / 0.00 | **0.00 / 0.00** | 0.12 / 0.05 |
+  | Cadena c=.7, L=20, tabular | 1.00 | 0.07 | 0.12 | 0.28 |
+  | Cadena c=.5, L=12, tabular / series | 0.95 / 0.93 | 0.30 / 0.28 | 0.70 / 0.55 | 0.95 / 0.93 |
+  | Latente k=4 / 10 / 20 / dinámico (teo y programador) | 1.00 | 1.00 | 1.00 | 1.00 |
+  | Proxy λ=2, k=10 | 1.00 | 0.57 | 0.85 | 0.97 |
+  | Mixto ℓ=0, b=.8, k=10 | 1.00 | 0.78 | 0.97 | 1.00 |
+  | Hubs y AR(1) independientes | 0.00 | 0.00 | 0.00 | 0.00 |
+
+  `test_factor_chain_no_f1` (tabular y series, 10 semillas): F1 usado 0/10. **Riesgo que
+  queda:** cadenas débiles (c = 0.5) siguen produciendo F1 en 0.55–0.70 y sus aristas pueden
+  llegar a la clase 1; por eso el supuesto de la clase 1 por factores dice ahora «el latente es
+  pervasivo y queda capturado por los factores; el factor no es una cadena de series
+  observadas». Con el proxy λ = 2 se pierde F1 en 0.15 de las corridas (las espurias van a la
+  clase 3, no a la 1: pérdida de potencia, no de seguridad). Necesita confirmación del gerente
+  y del teórico (cambia el método decidido).
+- **M3.** `test_axis_A_sign_from_D`: efecto +0.5 en D y −0.5 en C ⇒ `no_replicada`, clase 5.
+- **L1.** Tests nuevos: `test_sphericity_alpha_weak_hub` (hub ±U(0.2, 0.4), ℓ = 0, 20
+  semillas: k = 0 en 20/20 con α = 0.001 y 18/20 con 0.05; es rápido, no lento),
+  `test_adjusted_estimate_negative_beta`, `test_symmetric_signature_negative_rho` (ρ = −0.5),
+  `test_symmetric_signature_needs_reverse_granger` (ρ = 0.5 sin retroalimentación) y
+  `test_deprecated_ladder_frozen` (`confirm_q` = BY de `confirm_p` bilateral y niveles y q de
+  un caso fijo, ejecutado sobre HEAD 144f260: idénticos).
+- **L2.** Docstrings de `factors.py` alineadas: Bartlett «no se rechaza a 0.001»; F(t) sin t
+  ni sus descendientes contemporáneos (s sí entra); cargas de innovaciones.
+- **L3.** Las columnas de factor se llaman `F{m}*` / `F{m}*(t−ℓ)`; los puntajes de factor no
+  son candidatos a `bench_var` (R54: covariable observada).
+- **L4.** `factor_exclusion` excluye el cierre transitivo de los descendientes
+  contemporáneos de t.
+- **L5.** `test_column_order_invariance` (series con PCMCI+ y tabular con PC + DirectLiNGAM) y
+  `test_reverse_granger_equivalence`. En este último, el paquete expresa los p con Fisher-z
+  (no con la F de Wald); el test comprueba la identidad de Sims con esa misma transformación:
+  el p de t(t) en la regresión inversa de s(t+1) es igual a `reverse_granger_p` (< 1e-8).
+- **L6.** `direction_basis = lingam` solo si el grafo de algún LiNGAM en D orienta la arista
+  como la tabla agregada (`lingam_orientation_agrees`); sin grafos por algoritmo (D falso de
+  los tests) se conserva el criterio por apoyo.
+- **L7 (pendiente, P1).** El mutante M20 (quitar F(t−1)…F(t−τ)) sigue vivo; debe probarse con
+  cargas dinámicas cuando se aborde la alineación por rezago del teórico. Con k = 10 dinámico
+  el paquete deja ahora 0.12 de espurias en clases 1/3.
+
 ## 3. Claves eliminadas de `configs/default.yaml` por no implementadas (R26b)
 
 - `estimand.horizon`, `estimand.target`, `estimand.population` (solo se mostraban).

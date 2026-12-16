@@ -11,7 +11,8 @@ import pandas as pd
 
 __all__ = ["make_links", "companion_radius", "stabilize", "simulate_var", "ts_frame",
            "gen_tabular", "var_hidden", "seasonal_common", "monetary_chain", "var_env_noise",
-           "var_break_flip", "ar1_independent"]
+           "var_break_flip", "ar1_independent", "factor_var", "hub_var", "factor_mixed",
+           "chain_var", "THEORIST_TRUE_EDGES"]
 
 
 def make_links(p, max_lag, seed, auto=0.5, n_cross=None, coef=(0.3, 0.6)):
@@ -225,3 +226,133 @@ def ar1_independent(seed, p=30, T=600):
     for t in range(1, T + 200):
         X[t] = phi * X[t - 1] + E[t]
     return ts_frame(X[200:])
+
+
+def _t5(rng, size):
+    return rng.standard_t(5, size=size) / np.sqrt(5 / 3)
+
+
+def factor_var(seed, k=10, p=30, T=1000, lam=(0.5, 1.0), rho_L=0.8, burn=300):
+    """R65 / §2.1: VAR(1) con p series, ruido t5, latente L AR(ρ_L) que carga en X0..X_{k−1}
+    (contemporáneo, carga ±U(lam)). Aristas verdaderas: X21(t−1)→X20 y X0(t−1)→X22 (fuente
+    cargada en el factor). Autolazos U(0.2, 0.5).
+
+    Devuelve (DataFrame, links verdaderos entre observadas, lista de series cargadas).
+    """
+    rng = np.random.default_rng(seed + 7_000)
+    a = rng.uniform(0.2, 0.5, p)
+    ld = np.zeros(p)
+    ld[:k] = rng.uniform(*lam, k) * rng.choice([-1, 1], k)
+    links = {(i, i, 1): float(a[i]) for i in range(p)}
+    links[(21, 20, 1)] = 0.5
+    links[(0, 22, 1)] = 0.5
+    N = T + burn
+    E, eL = _t5(rng, (N, p)), _t5(rng, N)
+    X, L = np.zeros((N, p)), np.zeros(N)
+    for t in range(1, N):
+        L[t] = rho_L * L[t - 1] + eL[t]
+        x = E[t] + ld * L[t]
+        for (i, j, l), c in links.items():
+            x[j] += c * X[t - l, i]
+        X[t] = x
+    return ts_frame(X[burn:]), links, list(range(k))
+
+
+def hub_var(seed, lag=1, p=30, T=1000, b=(0.4, 0.8), n_children=9, burn=300):
+    """R65 / §2.1: hub observado X0 → X1..X9 con rezago ``lag`` (0, 1, 2), sin latente; ruido
+    t5, autolazos U(0.2, 0.5) y coeficientes ±U(b). Devuelve (DataFrame, links)."""
+    rng = np.random.default_rng(seed + 8_000)
+    a = rng.uniform(0.2, 0.5, p)
+    links = {(i, i, 1): float(a[i]) for i in range(p)}
+    for j in range(1, n_children + 1):
+        links[(0, j, lag)] = float(rng.uniform(*b) * rng.choice([-1, 1]))
+    N = T + burn
+    E = _t5(rng, (N, p))
+    X = np.zeros((N, p))
+    for t in range(2, N):
+        x = E[t].copy()
+        for (i, j, l), c in links.items():
+            if l == 0:
+                continue
+            x[j] += c * X[t - l, i]
+        if lag == 0:  # el hub es raíz: su valor contemporáneo ya está completo
+            x0 = x[0]
+            for j in range(1, n_children + 1):
+                x[j] += links[(0, j, 0)] * x0
+        X[t] = x
+    return ts_frame(X[burn:]), links
+
+
+# DGP del teórico (work/theory/r_factor_common.simulate, iteración 8), portado tal cual
+THEORIST_TRUE_EDGES = [(10, 1, 25, "E1"), (26, 1, 27, "E2"), (28, 0, 29, "E3"), (20, 2, 21, "E4"),
+                       (22, 1, 11, "E5")]
+
+
+def factor_mixed(seed, kind="latente", k=0, hub_lag=None, b=0.5, lam0=None, dyn=False,
+                 n_children=9, p=30, T=1000, burn=300):
+    """DGP del teórico (r_factor_common.simulate). X_i(t) = a_i X_i(t−1) + λ_i L(t−d_i) + aristas
+    + e_i, a_i ~ U(0.2, 0.6), ruido t5. ``latente``: L AR(1) φ = 0.6 carga en X10..X(10+k−1),
+    λ ~ ±U(0.6, 1.0), d_i ∈ {0, 1, 2} cíclico si ``dyn``; ``hub``: X0 (a = 0.6) → X1..Xn con
+    coeficiente b y rezago ``hub_lag``; ``mixto``: ambos. Aristas verdaderas E1–E5 (coef 0.35):
+    X10(t−1)→X25, X26(t−1)→X27, X28(t)→X29, X20(t−2)→X21, X22(t−1)→X11.
+
+    Devuelve (DataFrame, padres {t: {(v, lag)}} con los autolazos, info con ``edges`` (s, lag, t,
+    etiqueta) y ``loaded``).
+    """
+    rng = np.random.default_rng(seed + 9_000)
+    N = T + burn
+    a = rng.uniform(0.2, 0.6, p)
+    e = _t5(rng, (N, p))
+    loaded = list(range(10, 10 + k)) if kind in ("latente", "mixto") else []
+    lam = np.zeros(p)
+    d = np.zeros(p, int)
+    for j, i in enumerate(loaded):
+        lam[i] = rng.uniform(0.6, 1.0) * rng.choice([-1, 1])
+        d[i] = (j % 3) if dyn else 0
+    if lam0 is not None and loaded:
+        lam[loaded[0]] = lam0
+    L = np.zeros(N)
+    eL = _t5(rng, N)
+    edges = list(THEORIST_TRUE_EDGES)
+    if kind in ("hub", "mixto"):
+        a[0] = 0.6
+        edges = edges + [(0, hub_lag, i, "hub") for i in range(1, 1 + n_children)]
+    X = np.zeros((N, p))
+    for t in range(3, N):
+        L[t] = 0.6 * L[t - 1] + eL[t]
+        X[t] = a * X[t - 1] + e[t] + lam * L[t - d]
+        for (s, lg, tt, lab) in edges:
+            if lg > 0:
+                X[t, tt] += (b if lab == "hub" else 0.35) * X[t - lg, s]
+        for (s, lg, tt, lab) in edges:
+            if lg == 0:
+                X[t, tt] += (b if lab == "hub" else 0.35) * X[t, s]
+    pa = {i: {(i, 1)} for i in range(p)}
+    for (s, lg, tt, _) in edges:
+        pa[tt].add((s, lg))
+    return ts_frame(X[burn:]), pa, {"edges": edges, "loaded": loaded}
+
+
+def chain_var(seed, mode="timeseries", lag=0, c=0.7, length=12, p=30, T=1000, burn=300):
+    """Cadena observada X0 → X1 → … → X(length−1) (coef ``c``, rezago ``lag``), sin latente;
+    ruido t5 y, en series, autolazos 0.4 en todas. En tabular las filas se permutan.
+    Devuelve (DataFrame, padres {t: {(v, lag)}})."""
+    rng = np.random.default_rng(seed + 10_000)
+    N = T + burn
+    E = _t5(rng, (N, p))
+    X = np.zeros((N, p))
+    for t in range(2, N):
+        x = E[t].copy()
+        if mode == "timeseries":
+            x += 0.4 * X[t - 1]
+        for j in range(1, length):
+            x[j] += c * (x[j - 1] if lag == 0 else X[t - 1, j - 1])
+        X[t] = x
+    X = X[burn:]
+    if mode == "tabular":
+        X = X[rng.permutation(len(X))]
+    pa = {j: ({(j, 1)} if mode == "timeseries" else set()) for j in range(p)}
+    for j in range(1, length):
+        pa[j].add((j - 1, lag))
+    df = ts_frame(X) if mode == "timeseries" else pd.DataFrame(X, columns=[f"X{i}" for i in range(p)])
+    return df, pa

@@ -201,7 +201,8 @@ def test_text_contains():
     r = generate_hypotheses(_pair(1000), **FAST)
     row = r.hypotheses.iloc[0]
     assert row.source in row.hypothesis_text and row.target in row.hypothesis_text
-    assert f"Nivel {int(row.evidence_level)}" in row.hypothesis_text and "no usados" in row.hypothesis_text
+    # hyp-2.0 (R52′): el texto informa la clase y los ejes; el nivel 0–4 es una columna deprecada
+    assert f"Clase {int(row.clase)}" in row.hypothesis_text and "no usados" in row.hypothesis_text
     fake = dict(row)
     fake.update(flags="no_invariante", evidence_level=2, evidence_label="replicada")
     assert "inestable" in hyp._text(fake, "tabular")
@@ -240,7 +241,7 @@ def test_dml_integration_and_ts_error():
 def test_outputs_and_schema(tmp_path):
     r = generate_hypotheses(_pair(600), **FAST)
     assert list(r.hypotheses.columns) == hyp.HYP_COLUMNS
-    assert r.hypotheses.attrs["schema_version"] == "hyp-1.0"
+    assert r.hypotheses.attrs["schema_version"] == "hyp-2.0"
     r.to_csv(tmp_path / "h.csv"); r.to_json(tmp_path / "h.json")
     assert len(pd.read_csv(tmp_path / "h.csv")) == len(r.hypotheses)
     assert "NO es probabilidad" in r.summary()

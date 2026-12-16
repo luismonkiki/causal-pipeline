@@ -1,12 +1,18 @@
 """
-Hipótesis causales rankeadas con nivel de evidencia (SPEC_ADDENDUM_01, R36–R50).
+Hipótesis causales con mapa de identificación (rediseño, iteración 8a: R51–R54, R57, R65, R52′).
 
 Flujo: la muestra se divide en D (descubrimiento) y C (confirmación). ``discover`` ve solo D;
-cada arista del consenso de D se confirma en C con una correlación parcial (o DML), se
-corrige por pruebas múltiples con Benjamini–Yekutieli, se somete a placebos (desfase
-circular o permutación, adelanto tipo Sims) y, si hay entornos informativos, a una prueba
-de invarianza. El resultado es una escala ORDINAL de supervivencia a pruebas (0–4), no una
-probabilidad de causalidad.
+cada arista del consenso de D se confirma en C. Cada hipótesis recibe tres ejes
+(REDISENO_PIPELINE §1.1) y una clase 1–5 (§1.2):
+
+- **A. Dependencia** (``eje_A``): p unilateral con el signo de D, intersección-unión con los
+  padres de s y de t (R57), BY sobre la familia de candidatas no artefacto (FDR ≤ q). Con F1,
+  sobre ``dep_p_A`` = min(1, 2·min(p sin factores, p con factores)) (M1, Bonferroni).
+- **B. Dirección** (``eje_B``/``direction_basis``): solo con base identificadora (R51).
+- **C. Confusión** (``eje_C``): en esta vuelta solo la fuente F1 (factores pervasivos, R65).
+
+``evidence_level`` (escalera 0–4 de hyp-1.0) se conserva UN ciclo como columna deprecada, con
+su definición congelada; no interviene en la clase ni en el orden.
 """
 from __future__ import annotations
 
@@ -23,20 +29,28 @@ import pandas as pd
 from scipy import stats
 
 from . import api as _api
+from . import factors as _factors
+from . import sensitivity as _sens
 from .discovery import checks
 from .discovery.prior import PriorKnowledge
 
 __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_LABELS",
            "by_qvalues", "replicated_mask", "parcorr_test", "confirm_design", "lead_design",
-           "invariance_test", "env_informative_p",
+           "invariance_test", "env_informative_p", "one_sided_p", "iu_designs",
+           "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-1.0"
+HYP_SCHEMA_VERSION = "hyp-2.0"
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
+CLASS_LABELS = {1: "causal_bajo_supuesto", 2: "factor_comun", 3: "candidata_no_distinguible",
+                4: "asociacion_sin_direccion", 5: "artefacto_o_no_replicada"}
 HYP_COLUMNS = [
-    "rank_evidence", "rank_novelty", "source", "target", "lag", "edge_type", "evidence_level",
-    "evidence_label", "evidence_reasons", "flags", "adjacency_freq", "directed_stability",
+    "rank_evidence", "rank_novelty", "source", "target", "lag", "edge_type", "clase", "clase_label",
+    "eje_A", "eje_B", "eje_C", "direction_basis", "dep_p", "dep_q", "dep_p_factores",
+    "dep_q_factores", "dep_p_A", "effect_factores", "rv", "rv_a05", "bench_var", "effect_adj_k1", "t_adj_k1",
+    "robust_k1", "reverse_granger_p", "rho_innov",
+    "evidence_level", "evidence_label", "evidence_reasons", "flags", "adjacency_freq", "directed_stability",
     "half_agreement", "pag_mark", "confusor_check", "confirm_n", "confirm_stat", "confirm_p", "confirm_q",
     "confirm_sign_agree", "effect_confirm", "effect_ci_low", "effect_ci_high", "placebo_shift_p",
     "placebo_lead_p", "placebo_lead_fail", "invariance_status", "invariance_p",
@@ -55,8 +69,15 @@ PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
 # REV7-3: con el diagnóstico LPCMCI LOCAL (series con p > max_vars_full), ``no_descartado`` se
 # marca como ``posible_confusor_local`` y solo informa: en el caso realista p=32 cayó en 15/39
 # correctas frente a 11/23 incorrectas (no discrimina, mismo criterio que VALF-2).
-INFO_FLAGS = ("retroalimentacion_o_confusor", "agregacion_temporal_posible", "icp_rechaza_todo",
-              "desacuerdo_mitades", "posible_confusor_local")
+# R53: ``retroalimentacion`` (antes ``retroalimentacion_o_confusor``) solo informa; con
+# ``firma_simetrica`` (Granger inversa y |ρ de innovaciones| > 0.3, §4.2c) la fila baja UN
+# puesto dentro de su clase, sin cambiar la clase.
+INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posible",
+              "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local")
+# Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
+ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
+                  "estacionalidad_comun": "estacional"}
+RHO_SYMMETRIC = 0.3
 MIN_OBS_PER_PARAM = 10
 
 
@@ -182,6 +203,149 @@ def lead_design(base: EdgeDesign, h: int, tau_max: int) -> EdgeDesign:
     return EdgeDesign(base.target, (s, -h), sorted(z))
 
 
+def iu_designs(s: int, t: int, lag: int, parents: dict[int, set[Spec]], mode: str,
+               tau_max: int) -> list[EdgeDesign]:
+    """R57: diseños de la intersección-unión. El primero es el de R37 (efecto reportado).
+
+    Tabular: Z₁ = pa_D(t)∖{s} y Z₂ = pa_D(s)∖{t}. Series: Z₁ = MCI y, si Z₁ contiene padres
+    contemporáneos de t, Z₂ = Z₁ sin ellos. p_conf = max de los p (Berger y Hsu 1996): una
+    orientación errónea en D (s → c ← t leído como c → t) solo infla el p de un diseño.
+    """
+    d1 = confirm_design(s, t, lag, parents, mode, tau_max)
+    if mode == "tabular":
+        z2 = sorted({(v, 0) for v, _ in parents.get(s, set()) if v != t})
+        return [d1, EdgeDesign(t, (s, 0), z2)]
+    contemp = {(v, 0) for v, l in parents.get(t, set()) if l == 0 and v != s}
+    if contemp & set(d1.z):
+        return [d1, EdgeDesign(t, d1.x, sorted(set(d1.z) - contemp))]
+    return [d1]
+
+
+def with_factors(des: EdgeDesign, cols: Sequence[int], mode: str, tau_max: int,
+                 lagged_cols: Sequence[int] | None = None) -> EdgeDesign:
+    """R65: añade F(t) (columnas ``cols``) y, en series, F(t−1)…F(t−τ) (``lagged_cols``, por
+    defecto las mismas) a Z."""
+    z = set(des.z) | {(int(c), 0) for c in cols}
+    if mode == "timeseries":
+        lc = cols if lagged_cols is None else lagged_cols
+        z |= {(int(c), int(l)) for c in lc for l in range(1, max(0, int(tau_max)) + 1)}
+    return EdgeDesign(des.target, des.x, sorted(z))
+
+
+def factor_exclusion(t: int, parents: dict[int, set[Spec]]) -> tuple[int, ...]:
+    """Series que no entran en F(t) para la arista →t: t y TODOS sus descendientes
+    contemporáneos en D (cierre transitivo de «hijo a rezago 0»)."""
+    children: dict[int, set[int]] = {}
+    for v, ps in parents.items():
+        for (u, lag) in ps:
+            if lag == 0 and u != v:
+                children.setdefault(int(u), set()).add(int(v))
+    out, stack = {int(t)}, [int(t)]
+    while stack:
+        for c in children.get(stack.pop(), ()):
+            if c not in out:
+                out.add(c)
+                stack.append(c)
+    return tuple(sorted(out))
+
+
+def one_sided_p(r: float, dof: int, sigma: float) -> float:
+    """p⁺ = Φ̄(σ·z) con z = atanh(r)·√gl (Fisher); σ = signo esperado (de D). σ = 0 o NaN ⇒ 1."""
+    if dof < 1 or not np.isfinite(r):
+        return float("nan")
+    if not np.isfinite(sigma) or sigma == 0:
+        return 1.0
+    z =float(np.arctanh(np.clip(r, -0.999999, 0.999999)) * math.sqrt(dof))
+    return float(stats.norm.sf(np.sign(sigma) * z))
+
+
+# ── Ejes y clases (R51, R52′) ────────────────────────────
+
+LINGAM_ALGS = ("directlingam", "icalingam", "varlingam", "lingam")
+
+
+def direction_basis(edge_type: str, lag: int, prior_status: str = "", flags: str = "",
+                    algorithms: str = "", lingam_agrees: bool | None = None) -> str:
+    """R51: base identificadora de la dirección: tiempo | lingam | cpdag | prior | ninguna.
+
+    ``lingam`` exige que algún algoritmo LiNGAM apoye la arista **y** que su orientación
+    coincida con la agregada (``lingam_agrees``, calculado con el grafo de cada LiNGAM en D).
+    Con ``lingam_agrees=None`` (sin grafos por algoritmo) basta el apoyo en ``algorithms``.
+    """
+    if edge_type != "-->":
+        return "ninguna"  # ---, o-o, x-x, <->, o-> (o-> = «s → t o causa común»)
+    if int(lag) > 0:
+        return "tiempo"
+    if prior_status == "required" or "oriented_by_prior" in str(flags):
+        return "prior"
+    algs = [a.strip().lower() for a in str(algorithms).split(";") if a.strip()]
+    if any(any(k in a for k in LINGAM_ALGS) for a in algs) and lingam_agrees is not False:
+        return "lingam"
+    return "cpdag"
+
+
+def lingam_orientation_agrees(per_algorithm: dict, source: str, target: str) -> bool | None:
+    """True si algún grafo LiNGAM de D orienta source → target (rezago 0) como la tabla
+    agregada; False si hay grafos LiNGAM y ninguno lo hace; None si no hay grafos LiNGAM."""
+    graphs = [g for a, g in (per_algorithm or {}).items()
+              if any(k in str(a).lower() for k in LINGAM_ALGS)]
+    if not graphs:
+        return None
+    for g in graphs:
+        try:
+            e = g.edge(source, target, 0)
+        except ValueError:
+            continue
+        if e is not None and e.edge_type == "-->" and e.source == source and e.target == target:
+            return True
+    return False
+
+
+AXIS_B = {"tiempo": "tiempo", "lingam": "no_gaussianidad", "cpdag": "v_estructura",
+          "prior": "prior", "ninguna": "ninguna"}
+
+
+def axis_B(basis: str) -> str:
+    """Vocabulario del eje B (§1.1) a partir de ``direction_basis`` (R51)."""
+    return AXIS_B.get(basis, "ninguna")
+
+
+def axis_A(dep_p: np.ndarray, artefact: Sequence[str], q_level: float) -> tuple[list[str], np.ndarray]:
+    """Eje A (R52′): BY sobre la familia de candidatas NO artefacto con p finito.
+
+    ``dep_p`` ya es unilateral (signo de D) y de intersección-unión. ``artefact`` lleva el
+    motivo («determinista», «prior», «estacional») o "" por fila. Devuelve (eje_A, q).
+    """
+    p = np.asarray(dep_p, dtype=float)
+    art = np.asarray([bool(a) for a in artefact])
+    fam = ~art & np.isfinite(p)
+    q = np.full(len(p), np.nan)
+    if fam.any():
+        q[fam] = by_qvalues(p[fam])
+    lab = []
+    for i in range(len(p)):
+        if art[i]:
+            lab.append(f"artefacto[{artefact[i]}]")
+        elif fam[i] and q[i] <= q_level:
+            lab.append("replicada")
+        else:
+            lab.append("no_replicada")
+    return lab, q
+
+
+def edge_class(A: str, B: str, C: str) -> int:
+    """Clase 1–5 de §1.2 (la primera regla que se cumple, en este orden)."""
+    if A != "replicada":
+        return 5
+    if C.startswith("indicada"):
+        return 2
+    if B == "ninguna":
+        return 4
+    if C.startswith("descartada"):
+        return 1
+    return 3
+
+
 # ── Entornos e invarianza (R39, R41) ─────────────────────
 
 def env_informative_p(x: np.ndarray, env: np.ndarray) -> float:
@@ -289,18 +453,22 @@ class HypothesisResult:
                                          ensure_ascii=False))
 
     def summary(self, top: int = 20) -> str:
-        """Texto en español: una línea por hipótesis (evidencia y, si existe, novedad aparte)."""
+        """Texto en español: una línea por hipótesis, por clase (y novedad aparte, si existe)."""
         h = self.hypotheses.head(top)
-        lines = ["Hipótesis por nivel de evidencia (escala ordinal de supervivencia a pruebas; "
-                 "NO es probabilidad de causalidad)"]
+        lines = ["Hipótesis por clase (1 = causal bajo un supuesto nombrado … 5 = artefacto o no "
+                 "replicada); la clase NO es probabilidad de causalidad"]
+        fac = self.config.get("factors") or {}
+        lines.append(f"Factores pervasivos (F1): k={fac.get('k', 0)} — {fac.get('reason', '')}")
         has_nov = self.hypotheses["novelty"].notna().any()
         for r in h.itertuples(index=False):
             lag = f"(t−{r.lag})" if self.config.get("mode") == "timeseries" else ""
+            arrow = "—" if r.direction_basis == "ninguna" else "→"
             nov = f" | novedad={r.novelty:.2f} (rank {int(r.rank_novelty)})" if has_nov and \
                 pd.notna(r.novelty) else ""
-            lines.append(f"{int(r.rank_evidence):>3}. {r.source}{lag} {r.edge_type} {r.target} | "
-                         f"nivel {int(r.evidence_level)} ({r.evidence_label}) | q={r.confirm_q:.3g}"
-                         f"{nov}")
+            rv = f" | RV={r.rv:.2f}" if pd.notna(r.rv) else ""
+            lines.append(f"{int(r.rank_evidence):>3}. {r.source}{lag} {arrow} {r.target} | "
+                         f"clase {int(r.clase)} ({r.clase_label}) | A={r.eje_A} B={r.eje_B} "
+                         f"C={r.eje_C} | q={r.dep_q:.3g}{rv}{nov}")
         return "\n".join(lines)
 
 
@@ -375,15 +543,17 @@ def generate_hypotheses(
     n_placebo: int = 99,
     lead_horizons: Sequence[int] | None = None,
     seed: int = 0,
+    factors: bool = True,
     **discover_kwargs,
 ) -> HypothesisResult:
-    """Genera hipótesis causales rankeadas por nivel de evidencia (0–4).
+    """Genera hipótesis causales con ejes A/B/C y clase 1–5 (REDISENO_PIPELINE §1).
 
-    El nivel es una escala ORDINAL de supervivencia a pruebas (estabilidad, replicación fuera
-    de muestra con BY, placebos, invarianza), no una probabilidad de causalidad. Sin entornos
-    informativos el máximo es 3. La confusión oculta estacionaria (sobre todo con rezago) puede
-    sobrevivir a la replicación y a los placebos.
-    ``aggregated=True`` (opcional) declara datos agregados en el tiempo (solo advierte).
+    La clase NO es una probabilidad de causalidad: dice qué está identificado y bajo qué
+    supuesto. Clase 1 exige que la confusión se descarte con una prueba positiva (en esta
+    versión, solo el ajuste por factores pervasivos, F1); sin F1, una dependencia dirigida
+    replicada queda en la clase 3 («no distinguible de confusión»), con su valor de robustez.
+    ``factors=False`` desactiva la etapa E2 (R65). ``aggregated=True`` (opcional) declara datos
+    agregados en el tiempo (solo advierte). ``evidence_level`` (0–4) es una columna deprecada.
     """
     t_all = time.perf_counter()
     if not 0.2 <= confirm_frac <= 0.7:
@@ -466,6 +636,16 @@ def generate_hypotheses(
     idx = {v: i for i, v in enumerate(names)}
     T_C = Xc.shape[0]
     offset = len(C) - T_C  # filas perdidas al diferenciar C
+    # D con la MISMA transformación (para el signo esperado y la etapa E2)
+    Xd = _prepare_confirm(D, res, mode).to_numpy(dtype=float)
+
+    # ── E2 (R65): factores pervasivos en D ──────────────
+    tau_var = max(1, tau_max)
+    fm = None
+    if factors:
+        fm = _factors.estimate_factors(Xd, names, tau_var, timeseries=(mode == "timeseries"))
+    U_D = _factors.var_innovations(Xd, tau_var) if mode == "timeseries" else None
+    R_innov = np.corrcoef(U_D, rowvar=False) if U_D is not None and len(U_D) > 3 else None
 
     # ── R39: entornos dentro de C ───────────────────────
     if env_all is not None:
@@ -587,8 +767,19 @@ def generate_hypotheses(
         if r.source in seasonal_vars and r.target in seasonal_vars and \
                 not res.config.get("deseasonalize"):
             flags.append("estacionalidad_comun")
+        # R53: Granger inversa (identidad de Sims) solo informativa
+        row["reverse_granger_p"] = row["placebo_lead_p"]
         if row["placebo_lead_fail"]:
-            flags.append("retroalimentacion_o_confusor")
+            flags.append("retroalimentacion")
+        row["rho_innov"] = float(R_innov[s, t]) if R_innov is not None else np.nan
+        if row["placebo_lead_fail"] and abs(row["rho_innov"]) > RHO_SYMMETRIC:
+            flags.append("firma_simetrica")
+        # R51, R57, R65, R54
+        la = (lingam_orientation_agrees(res.per_algorithm, r.source, r.target)
+              if r.edge_type == "-->" and lag == 0 else None)
+        row["direction_basis"] = direction_basis(r.edge_type, lag, r.prior_status, r.flags,
+                                                 getattr(r, "algorithms", ""), la)
+        row.update(_axis_inputs(Xc, Xd, fm, names, s, t, lag, parents, mode, tau_max))
         if agg_possible:
             flags.append("agregacion_temporal_posible")
         row["flags"] = ";".join(flags)
@@ -597,7 +788,7 @@ def generate_hypotheses(
 
     H = pd.DataFrame(rows)
     if len(H):
-        H = _finalize(H, q_level, mode, res)
+        H = _finalize(H, q_level, mode, res, fm)
     else:
         H = pd.DataFrame(columns=HYP_COLUMNS)
     H.attrs["schema_version"] = HYP_SCHEMA_VERSION
@@ -609,7 +800,13 @@ def generate_hypotheses(
            "lag_budget_T": res.config.get("lag_budget_T"), "aggregated": agg_possible,
            "min_stability": res.config.get("min_stability"), "environments": env_info["kind"],
            "placebo_null": ("permutacion" if mode == "tabular" else
-                            "ciclos" if period and period > 1 and T_C // period >= 5 else "desfase")}
+                            "ciclos" if period and period > 1 and T_C // period >= 5 else "desfase"),
+           "factors": fm.to_dict() if fm is not None else {"k": 0, "reason": "desactivado (factors=False)"},
+           "axis_A_null": "ρ(t, s | Z) = 0 o signo opuesto al de D, para alguno de los diseños de "
+                          "la intersección-unión (BY unilateral, q)",
+           "class_labels": CLASS_LABELS,
+           "deprecated": {"evidence_level": "escalera 0–4 de hyp-1.0, congelada; se retira en el "
+                                            "próximo ciclo"}}
     if mode == "timeseries" and (res.config.get("min_stability") or 0.5) < 0.8:
         warns.append("En series se recomienda min_stability=0.8 para el nivel 1 (validación: la franja "
                      "0.5–0.6 acierta < 50 %)")
@@ -695,6 +892,67 @@ def _placebo_shift(Xc: np.ndarray, des: EdgeDesign, r_obs: float, mode: str, K: 
     return (1 + cnt) / (K + 1)
 
 
+def _dep_p(Xc: np.ndarray, Xd: np.ndarray, designs: list[EdgeDesign]) -> float:
+    """p de la intersección-unión unilateral (R52′ + R57); σ = signo del primer diseño en D."""
+    y, x, Z, _ = designs[0].build(Xd)
+    sigma = np.sign(_std_coef(y, x, Z)) if len(y) > Z.shape[1] + 3 else np.nan
+    ps = []
+    for d in designs:
+        y, x, Z, _ = d.build(Xc)
+        if len(y) < MIN_OBS_PER_PARAM * (Z.shape[1] + 2):
+            return float("nan")
+        r_, _, dof = parcorr_test(y, x, Z)
+        ps.append(one_sided_p(r_, dof, sigma))
+    return float(max(ps))
+
+
+def _spec_name(v: int, lag: int, names: list[str], k_factors: int = 0) -> str:
+    """Nombre de una columna de Z. Las de factor (índices ≥ p) se llaman ``F{m}*``: puntaje
+    estimado del factor m (con F(t) sin el objetivo ni sus descendientes contemporáneos)."""
+    if v < len(names):
+        base = names[v]
+    else:
+        m = v - len(names)
+        base = f"F{(m % k_factors if k_factors else m) + 1}*"
+    return f"{base}(t−{lag})" if lag else base
+
+
+def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t: int, lag: int,
+                 parents: dict[int, set[Spec]], mode: str, tau_max: int) -> dict:
+    """Entradas de los ejes A y C y de la sensibilidad (R54) para una arista."""
+    designs = iu_designs(s, t, lag, parents, mode, tau_max)
+    out = {"dep_p": _dep_p(Xc, Xd, designs), "dep_p_factores": np.nan, "effect_factores": np.nan,
+           "_fac_ok": False}
+    final, Xf = designs[0], Xc
+    if fm is not None and fm.available:
+        # F(t) sin t ni sus hijos contemporáneos en D (no condicionar en el objetivo ni en sus
+        # descendientes); F(t−k), k ≥ 1, con todas las cargas: t(t−k) ya está en Z.
+        excl0 = factor_exclusion(t, parents)
+        p0 = Xc.shape[1]
+        Xc_a = np.column_stack([Xc, fm.scores(Xc, excl0), fm.scores(Xc, ())])
+        Xd_a = np.column_stack([Xd, fm.scores(Xd, excl0), fm.scores(Xd, ())])
+        c0 = list(range(p0, p0 + fm.k))
+        cl = list(range(p0 + fm.k, p0 + 2 * fm.k))
+        dsf = [with_factors(d, c0, mode, tau_max, lagged_cols=cl) for d in designs]
+        out["dep_p_factores"] = _dep_p(Xc_a, Xd_a, dsf)
+        if np.isfinite(out["dep_p_factores"]):
+            out["_fac_ok"] = True
+            final, Xf = dsf[0], Xc_a
+            y, x, Z, _ = final.build(Xf)
+            out["effect_factores"] = _std_coef(y, x, Z)
+    y, x, Z, _ = final.build(Xf)
+    if len(y) >= MIN_OBS_PER_PARAM * (Z.shape[1] + 2):
+        # R54: la referencia es una covariable OBSERVADA (no un puntaje de factor, que contiene a s)
+        bench = [j for j, (v, _) in enumerate(final.z) if v not in (s, t) and v < len(names)]
+        kf = fm.k if fm is not None and fm.available else 0
+        bnames = [_spec_name(final.z[j][0], final.z[j][1], names, kf) for j in bench]
+        out.update(_sens.edge_sensitivity(y, x, Z, bench, bnames))
+    else:
+        out.update(rv=np.nan, rv_a05=np.nan, bench_var="ninguna", effect_adj_k1=np.nan,
+                   t_adj_k1=np.nan, robust_k1=False)
+    return out
+
+
 def _dml_confirm(y: np.ndarray, x: np.ndarray, Z: np.ndarray, seed: int) -> dict:
     """R46: DoubleML PLR (LassoCV, 5 folds) en C; efecto en unidades estandarizadas."""
     import doubleml as dml
@@ -712,29 +970,71 @@ def _dml_confirm(y: np.ndarray, x: np.ndarray, Z: np.ndarray, seed: int) -> dict
             "effect_ci_low": float(ci[0]), "effect_ci_high": float(ci[1])}
 
 
+SUPUESTO_B = {"tiempo": "muestreo a la escala causal", "no_gaussianidad":
+              "linealidad y ruidos independientes no gaussianos", "v_estructura": "fidelidad",
+              "prior": "conocimiento previo correcto"}
+SUPUESTO_C = {"descartada[factores]": "el latente es pervasivo y queda capturado por los factores; "
+                                     "el factor no es una cadena de series observadas"}
+
+
 def _text(r, mode: str) -> str:
-    """R45: texto de la hipótesis en español."""
+    """R45 + R51 + R54: texto de la hipótesis en español.
+
+    Sin base identificadora de la dirección (R51) el texto es «s — t (dirección no
+    identificada)» y nunca usa la flecha; el orden source/target de esas filas es arbitrario.
+    """
     lag = f"(t−{int(r['lag'])})" if mode == "timeseries" else ""
     eff = r["effect_confirm"]
     eff_s = f"{eff:+.2f}" if pd.notna(eff) else "NaN"
-    reasons = str(r["evidence_reasons"]).replace(";", ", ")
-    adv = ["nivel ≠ probabilidad de causalidad"]
+    basis = r.get("direction_basis", "ninguna")
+    A, B, C = r.get("eje_A", ""), r.get("eje_B", "ninguna"), r.get("eje_C", "no_distinguible")
+    if basis == "ninguna":
+        extra = "; o bien una causa la otra, o bien hay causa común" if r["edge_type"] == "o->" else ""
+        head = (f"{r['source']}{lag} — {r['target']} (dirección no identificada{extra}): "
+                f"{'asociación condicional replicada' if A == 'replicada' else 'asociación condicional'}; "
+                f"correlación parcial estandarizada {eff_s} en datos no usados para descubrirla.")
+    else:
+        head = (f"{r['source']}{lag} → {r['target']}: +1 d.t. en {r['source']} se asocia a {eff_s} "
+                f"d.t. en {r['target']} en datos no usados para descubrirla.")
+    q = r.get("dep_q")
+    q_s = f"q={q:.3g}" if pd.notna(q) else "q=NaN"
+    sup = [SUPUESTO_B[B]] if B in SUPUESTO_B else []
+    if C in SUPUESTO_C:
+        sup.append(SUPUESTO_C[C])
+    cls = int(r["clase"]) if pd.notna(r.get("clase")) else 5
+    body = (f" Clase {cls} ({CLASS_LABELS[cls]}): dependencia {A} ({q_s}); dirección {B}; "
+            f"confusión {C}.")
+    if cls == 1:
+        body += f" Si se cumple: {'; '.join(sup)}."
+    elif cls == 2:
+        body += " El ajuste por factores pervasivos absorbe la relación: causa común no medida."
+    rv = r.get("rv")
+    if cls in (1, 3) and pd.notna(rv):
+        body += (f" Un confusor oculto que explique ≥ {rv:.0%} de la varianza residual de "
+                 f"{r['source']} y de {r['target']} anularía esta hipótesis")
+        if pd.notna(r.get("effect_adj_k1")) and r.get("bench_var", "ninguna") != "ninguna":
+            body += (f"; uno tan fuerte como {r['bench_var']} la dejaría en "
+                     f"{r['effect_adj_k1']:+.2f} (t={r['t_adj_k1']:.2f})")
+        body += "."
+    adv = ["la clase no es una probabilidad de causalidad"]
     fl = str(r["flags"])
     if "no_invariante" in fl:
         adv.append("mecanismo inestable entre entornos (no implica que sea falsa)")
     if "agregacion_temporal_posible" in fl:
         adv.append("posible agregación temporal: el rezago no es fiable")
-    if "retroalimentacion_o_confusor" in fl:
-        adv.append("el adelanto de la fuente también predice: retroalimentación o confusor lento")
+    if "retroalimentacion" in fl:
+        adv.append(f"{r['target']} también predice el futuro de {r['source']} (retroalimentación o "
+                   "confusor lento; informativo, no cambia la clase)")
+    if "firma_simetrica" in fl:
+        adv.append("firma simétrica (Granger en ambos sentidos e innovaciones correlacionadas): "
+                   "baja un puesto en el orden")
     if "posible_confusor_local" in fl:
         adv.append("el diagnóstico local de LPCMCI no descarta un confusor (informativo, no resta "
                    "nivel; con muchas series no discrimina)")
     if "desacuerdo_mitades" in fl:
         adv.append("las dos mitades de D discrepan (posible cambio de régimen o poca potencia; "
                    "informativo, no resta nivel)")
-    return (f"{r['source']}{lag} → {r['target']}: +1 d.t. en {r['source']} se asocia a {eff_s} d.t. "
-            f"en {r['target']} en datos no usados para descubrirla. Nivel {int(r['evidence_level'])} "
-            f"({r['evidence_label']}): {reasons}. Advertencias: {'; '.join(adv)}.")
+    return f"{head}{body} Advertencias: {'; '.join(adv)}."
 
 
 def by_qvalues(p: np.ndarray) -> np.ndarray:
@@ -757,9 +1057,12 @@ def replicated_mask(q: np.ndarray, sign_agree: np.ndarray, insufficient: np.ndar
         np.asarray(sign_agree, dtype=bool) & ~np.asarray(insufficient, dtype=bool)
 
 
-def _finalize(H: pd.DataFrame, q_level: float, mode: str, res) -> pd.DataFrame:
-    """R38 (BY), R42 (niveles), R44 (rankings), R45 (texto)."""
+def _deprecated_ladder(H: pd.DataFrame, q_level: float, mode: str) -> pd.DataFrame:
+    """Escalera 0–4 de hyp-1.0, CONGELADA (columna deprecada; se retira en el próximo ciclo).
 
+    Usa ``confirm_p`` bilateral del diseño de R37 (sin intersección-unión ni factores) y el
+    adelanto como puerta del nivel 3, exactamente como en hyp-1.0. No interviene en la clase.
+    """
     H["confirm_q"] = by_qvalues(H.confirm_p.to_numpy())
     rep = replicated_mask(H.confirm_q.to_numpy(), H.confirm_sign_agree.to_numpy(),
                           H["_insufficient"].to_numpy(), q_level)
@@ -783,9 +1086,95 @@ def _finalize(H: pd.DataFrame, q_level: float, mode: str, res) -> pd.DataFrame:
     H["evidence_level"] = levels
     H["evidence_label"] = labels
     H["evidence_reasons"] = reasons
-    H = H.assign(_abs=H.effect_confirm.abs().fillna(-1)).sort_values(
-        ["evidence_level", "adjacency_freq", "_abs", "source", "target", "lag"],
-        ascending=[False, False, False, True, True, True], kind="mergesort").reset_index(drop=True)
+    return H
+
+
+def axis_A_two_designs(p_sin: np.ndarray, p_con: np.ndarray) -> np.ndarray:
+    """M1 (decisión del gerente, pendiente del teórico): con F1, p_A = min(1, m·min(p_sin,
+    p_con)), con m = número de diseños con p finito (Bonferroni entre el diseño sin factores y
+    el diseño con factores). Sin p con factores, p_A = p_sin."""
+    a = np.asarray(p_sin, dtype=float)
+    b = np.asarray(p_con, dtype=float)
+    m = np.isfinite(a).astype(int) + np.isfinite(b).astype(int)
+    lo = np.fmin(a, b)
+    return np.where(m > 0, np.minimum(1.0, np.maximum(m, 1) * lo), np.nan)
+
+
+def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
+    """Ejes A/B/C y clase (R52′). Eje C en esta vuelta: solo la fuente P0 (F1, factores).
+
+    Sin F1, el eje A es BY sobre ``dep_p``. Con F1 (M1), BY sobre p_A = min(1, 2·min(p_sin,
+    p_con)); el diseño d «rechaza» si min(1, 2·p_d) no supera el umbral de BY. Entre las
+    replicadas: rechaza el diseño con factores ⇒ ``descartada[factores]`` (solo él o ambos);
+    solo el diseño sin factores ⇒ ``indicada[factores]``.
+    """
+    artefact = []
+    for f in H["flags"].astype(str):
+        fl = set(f.split(";"))
+        artefact.append("+".join(v for k, v in ARTEFACT_FLAGS.items() if k in fl))
+    p_sin = H["dep_p"].to_numpy(dtype=float)
+    fac = fm is not None and fm.available
+    if fac:
+        ok = H["_fac_ok"].to_numpy(dtype=bool) if "_fac_ok" in H else np.zeros(len(H), bool)
+        p_con = np.where(ok, H["dep_p_factores"].to_numpy(dtype=float), np.nan)
+        pA = axis_A_two_designs(p_sin, p_con)
+    else:
+        ok = np.zeros(len(H), bool)
+        p_con = np.full(len(H), np.nan)
+        pA = p_sin
+    A, q = axis_A(pA, artefact, q_level)
+    H["eje_A"], H["dep_q"], H["dep_p_A"] = A, q, pA
+    H["eje_B"] = [axis_B(b) for b in H["direction_basis"]]
+    C = ["no_distinguible"] * len(H)
+    H["dep_q_factores"] = np.nan
+    if fac:
+        fam = np.array([not a for a in artefact]) & np.isfinite(p_con)
+        qf = np.full(len(H), np.nan)
+        if fam.any():
+            qf[fam] = by_qvalues(p_con[fam])
+        H["dep_q_factores"] = qf   # informativo: BY del diseño con factores solo
+        rep = np.array([a == "replicada" for a in A])
+        # umbral de BY (step-up): q·R/(m·c_m), R = rechazos, m = familia del eje A
+        famA = np.array([not a for a in artefact]) & np.isfinite(pA)
+        nA = int(famA.sum())
+        cut = (q_level * int(rep.sum()) / (nA * float(np.sum(1.0 / np.arange(1, nA + 1))))
+               if rep.any() else -np.inf)
+        m = np.isfinite(p_sin).astype(int) + np.isfinite(p_con).astype(int)
+        for i in np.flatnonzero(rep & ok):
+            rej_con = min(1.0, m[i] * p_con[i]) <= cut
+            C[i] = "descartada[factores]" if rej_con else "indicada[factores]"
+    H["eje_C"] = C
+    H["clase"] = [edge_class(a, b, c) for a, b, c in zip(H.eje_A, H.eje_B, H.eje_C)]
+    H["clase_label"] = [CLASS_LABELS[c] for c in H.clase]
+    return H
+
+
+def _rank(H: pd.DataFrame) -> pd.DataFrame:
+    """§4: clase primero; dentro de 1 y 3, |efecto ajustado por el confusor de referencia|;
+    la firma simétrica (§4.2c) baja un puesto dentro de la clase."""
+    adj = H.effect_adj_k1.abs().where(H.clase.isin([1, 3])).fillna(-1.0)
+    H = H.assign(_adj=adj, _abs=H.effect_confirm.abs().fillna(-1)).sort_values(
+        ["clase", "_adj", "adjacency_freq", "_abs", "source", "target", "lag"],
+        ascending=[True, False, False, False, True, True, True], kind="mergesort").reset_index(drop=True)
+    order = list(range(len(H)))
+    sym = H["flags"].astype(str).str.contains("firma_simetrica").to_numpy()
+    cl = H["clase"].to_numpy()
+    i = 0
+    while i < len(order) - 1:
+        a, b = order[i], order[i + 1]
+        if sym[a] and not sym[b] and cl[a] == cl[b]:
+            order[i], order[i + 1] = b, a
+            i += 2
+        else:
+            i += 1
+    return H.iloc[order].reset_index(drop=True)
+
+
+def _finalize(H: pd.DataFrame, q_level: float, mode: str, res, fm=None) -> pd.DataFrame:
+    """Ladder deprecada, ejes y clases, orden (§4) y texto."""
+    H = _deprecated_ladder(H, q_level, mode)
+    H = _axes(H, q_level, fm)
+    H = _rank(H)
     H["rank_evidence"] = np.arange(1, len(H) + 1)
     H["rank_novelty"] = H["novelty"].rank(ascending=False, method="min") if H["novelty"].notna().any() \
         else np.nan

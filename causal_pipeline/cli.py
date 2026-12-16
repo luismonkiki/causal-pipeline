@@ -397,7 +397,7 @@ def discover_cmd(data_path, mode, out_dir, config_path, algorithms, n_bootstrap,
 @click.option("--seed", type=int, default=0)
 def hypotheses_cmd(data_path, mode, env_col, confirm_frac, confirm_method, out_dir, config_path,
                    n_bootstrap, n_placebo, date_col, seed):
-    """Hipótesis causales rankeadas por nivel de evidencia (hypotheses.csv, self_loops.csv, result.json)."""
+    """Hipótesis con ejes A/B/C y clase 1–5 (hypotheses.csv, self_loops.csv, result.json)."""
     from .discovery.ensemble import discover_kwargs_from_config
     from .hypotheses import generate_hypotheses
 

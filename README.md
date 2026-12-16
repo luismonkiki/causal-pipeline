@@ -190,19 +190,21 @@ Recomendaciones:
 - Las autodependencias X(t−1)→X(t) son filas de la tabla (`source == target`); excluya esas
   filas si solo le interesan las relaciones cruzadas.
 
-### Hipótesis y niveles de evidencia
+### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.0`)
 
 Para buscar relaciones no estudiadas sin marco teórico, `generate_hypotheses` produce
-**hipótesis causales rankeadas** con un nivel de evidencia ordinal (0–4). Es una escala de
-**supervivencia a pruebas**, no una probabilidad de causalidad.
+**hipótesis** con un mapa de identificación: tres ejes independientes y una clase derivada
+(REDISENO_PIPELINE §1). La clase dice **qué está identificado y bajo qué supuesto**; no es una
+probabilidad de causalidad.
 
 ```python
 from causal_pipeline import generate_hypotheses
 
 res = generate_hypotheses(df, confirm_frac=0.5, seed=0)   # tabular o series (índice de fechas)
-res.hypotheses.head(20)        # una fila por arista (sin autolazos), ordenada por evidencia
+res.hypotheses.head(20)        # una fila por arista (sin autolazos), ordenada por clase
 print(res.summary())           # texto en español, una línea por hipótesis
 res.self_loops                 # autodependencias X(t−k)→X(t), aparte
+res.config["factors"]          # etapa E2: factores pervasivos (k, guardia, motivo)
 ```
 
 Procedimiento:
@@ -210,15 +212,65 @@ Procedimiento:
 1. Se divide la muestra en D (descubrimiento) y C (confirmación). `discover` ve solo D.
    En series, D es el primer bloque, luego hay un hueco de `tau_max + block_length` y C es el
    resto.
-2. Cada arista se confirma en C con una correlación parcial, ajustando por los padres de
-   D (estilo MCI en series). Los p-valores se corrigen todos juntos con Benjamini–Yekutieli.
-3. Placebos:
-   - nula de desfase circular de la fuente, en múltiplos del periodo estacional si se conoce;
-     en tabular, permutación de la fuente;
-   - adelanto tipo Sims, condicionado en el pasado y el presente de la fuente.
-4. Invarianza entre entornos, con la prueba de Chow y Levene, y con ICP completo si
-   `causalicp` está instalado. Los entornos son una columna exógena dada por el usuario
-   (`environments="region"`) o, en series, bloques contiguos de C.
+2. **E2, factores pervasivos (R65):** el factor se valida y se estima en las **innovaciones**
+   de un VAR(τ) de D (en tabular, en los datos): razón de autovalores de Ahn–Horenstein > 1.3
+   (k_max = 8; solo con p ≥ 10; además debe haber factor en los niveles). **Guardia de
+   generador observado**, factor por factor: se **salta** el factor que es casi la innovación
+   de una sola serie (|corr| ≥ 0.75 con el resto de las innovaciones cargadas esférico,
+   Bartlett p > 0.001: hub) o cuyos pares de series cargadas separa una sola serie observada
+   (≥ 40 % de los pares con |ρ_ab·m|/|ρ_ab| ≤ 0.25: cadena o red observada). Los puntajes en D
+   y C usan las cargas de los factores que pasan, solo en sus series cargadas; para la arista
+   →t, F(t) quita las filas de t y de todos sus descendientes contemporáneos en D. Umbrales y
+   simulación: `docs/DESVIACIONES.md`, «Iteración 8a» y «Correcciones tras la revisión de 8a».
+3. **Eje A, dependencia:** correlación parcial en C ajustando por los padres de D (MCI en
+   series), p **unilateral** con el signo de D, **intersección-unión** (R57: también con los
+   padres de s en tabular; sin los padres contemporáneos de t en series) y BY sobre las
+   candidatas no artefacto. Con F1, la arista se prueba con y sin factores en Z y el eje A
+   usa `dep_p_A` = min(1, 2·min(`dep_p`, `dep_p_factores`)) (Bonferroni entre los dos
+   diseños); sin F1, `dep_p_A` = `dep_p`. `dep_q` es el q de BY de `dep_p_A`. Valores:
+   `replicada`, `no_replicada`, `artefacto[determinista | prior | estacional]`. Garantía: FDR
+   ≤ q para la nula «sin dependencia condicional dado Z (con y sin factores), con el signo de
+   D».
+4. **Eje B, dirección (R51):** `direction_basis` ∈ {`tiempo` (rezago > 0), `lingam` (un
+   algoritmo LiNGAM apoya la arista con la misma orientación que la tabla agregada), `cpdag`
+   (v-estructura o Meek), `prior`, `ninguna`}; `eje_B` usa el vocabulario de §1.1 (`tiempo`,
+   `no_gaussianidad`, `v_estructura`, `prior`, `ninguna`). Las aristas `---`, `o-o`, `x-x`,
+   `<->` y `o->` tienen base `ninguna`: su texto es «s — t (dirección no identificada)», nunca
+   usa flecha, y **el orden `source`/`target` de esas filas es arbitrario**.
+5. **Eje C, confusión:** en esta versión solo la fuente F1. Con factores disponibles, entre las
+   replicadas: si rechaza el diseño con F(t)…F(t−τ) (solo o junto con el diseño sin
+   factores), `descartada[factores]`; si solo rechaza el diseño sin factores (el ajuste
+   absorbe la relación), `indicada[factores]`. Un diseño «rechaza» si min(1, 2·p) no supera
+   el umbral de BY del eje A. Sin F1, todo es `no_distinguible`.
+6. **Sensibilidad (R54, Cinelli y Hazlett 2020):** `rv` (valor de robustez), `rv_a05`,
+   `bench_var` (la covariable **observada** de Z, sin los rezagos propios de s y t ni los
+   puntajes de factor, con mayor R² parcial con s) y `effect_adj_k1`/`t_adj_k1`/`robust_k1` (estimación ajustada por un confusor tan
+   fuerte como `bench_var`).
+7. **Granger inversa (R53):** `reverse_granger_p` (= `placebo_lead_p`, adelanto tipo Sims).
+   Solo informa (`retroalimentacion`); con |ρ de innovaciones| > 0.3 se marca
+   `firma_simetrica` y la fila baja un puesto dentro de su clase.
+
+| Clase | Regla (la primera que se cumple) | Qué se puede afirmar |
+|---|---|---|
+| 1 `causal_bajo_supuesto` | A = replicada, B ≠ ninguna, C = descartada[X] | «Si X se cumple, s causa t»; X se imprime en el texto |
+| 2 `factor_comun` | A = replicada, C = indicada | s y t comparten una causa común no medida |
+| 3 `candidata_no_distinguible` | A = replicada, B ≠ ninguna, C = no_distinguible | Dependencia dirigida replicada; un confusor con R² parcial ≥ RV la anularía |
+| 4 `asociacion_sin_direccion` | A = replicada, B = ninguna | s y t dependen dado Z |
+| 5 `artefacto_o_no_replicada` | A ≠ replicada | Nada |
+
+Orden (§4): por clase; dentro de las clases 1 y 3, por |`effect_adj_k1`|. Una relación
+espuria por un latente pervasivo solo puede quedar en la clase 2 o 3, salvo que el supuesto
+nombrado («el latente es pervasivo y queda capturado por los factores; el factor no es una
+cadena de series observadas») sea falso. **Sin F1
+no hay clase 1**: en datos con pocas series o con un confusor que carga en ≤ 2–3 variables,
+lo máximo es la clase 3.
+
+#### Columna deprecada `evidence_level` (0–4, hyp-1.0)
+
+`evidence_level`, `evidence_label` y `evidence_reasons` se conservan **un ciclo** con la
+definición de hyp-1.0 congelada (p bilateral del diseño de R37, sin intersección-unión ni
+factores; el adelanto sigue siendo puerta del nivel 3 **solo** en esta columna). No intervienen
+en la clase ni en el orden.
 
 | Nivel | Etiqueta | Requisito acumulado |
 |---|---|---|
@@ -233,11 +285,11 @@ y `confirmacion_insuficiente` → 1; `no_invariante` → 2. Penalizaciones de �
 `posible_confusor` (`confusor_check == "no_descartado"`, solo con el diagnóstico completo),
 `estacionalidad_comun` y `entornos_estimados`. Solo informan, sin restar: `desacuerdo_mitades`
 (VALF-2), `posible_confusor_local` (`no_descartado` del LPCMCI local con p > 30; REV7-3),
-`retroalimentacion_o_confusor`, `agregacion_temporal_posible` e `icp_rechaza_todo`.
+`retroalimentacion`, `firma_simetrica`, `agregacion_temporal_posible` e `icp_rechaza_todo`.
 
-**Sin entornos el máximo es 3.** En tabular no se crean entornos automáticos.
+En la columna deprecada, **sin entornos el máximo es 3**. En tabular no se crean entornos automáticos.
 
-**Lo que cada nivel no garantiza:**
+**Lo que los niveles de la columna deprecada no garantizan** (la invarianza aún no entra en el eje C; R69–R70 son P1):
 
 - **Ningún nivel garantiza causalidad**, porque la confusión por una variable oculta
   estacionaria no se elimina. En el piloto de placebos (SPEC_ADDENDUM_01 §2), la arista
@@ -272,7 +324,7 @@ y `confirmacion_insuficiente` → 1; `no_invariante` → 2. Penalizaciones de �
 - **Coste:** en series, `latent_check` (LPCMCI) y `split_halves` están activos por defecto y su
   tiempo aparece en `timings`; se desactivan con `latent_check=False` y `split_halves=False`.
 - La evidencia y la novedad son ejes separados: `novelty`/`rank_novelty` solo se rellenan con
-  `edge_scorers` y nunca se combinan con el nivel.
+  `edge_scorers` y nunca se combinan con la clase ni con el nivel.
 
 ### CLI
 
@@ -283,7 +335,7 @@ causal-pipeline discover datos.csv --mode tabular --out salida/ [--config config
 # Demo de extremo a extremo con datos simulados
 causal-pipeline run configs/demo_synthetic.yaml
 
-# Hipótesis rankeadas por nivel de evidencia (hypotheses.csv, self_loops.csv, result.json)
+# Hipótesis por clase 1–5 con ejes A/B/C (hypotheses.csv, self_loops.csv, result.json)
 causal-pipeline hypotheses datos.csv --mode tabular --env region --confirm-frac 0.5 --out salida/
 
 # Banco de validación: results.csv + report.md (empieza por «Dónde falla»)
