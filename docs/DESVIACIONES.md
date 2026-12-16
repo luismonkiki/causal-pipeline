@@ -637,7 +637,18 @@ Especificación: `work/theory/REDISENO_PIPELINE.md` §1.2–1.3, §3, §4.4–4.
   tabular p = 30 gaussiano con latentes 0.15; HR1 = `realistic32` (port verificado de
   `validation/11_descubrimiento.py`, semillas 0–1 × configuraciones A/B/C = 6 corridas, con
   `domains`); «ninguna espuria del latente entre las 5 primeras de la clase 1».
-- Cifras: ver `runs/it8b/benchH2/report.md` y `work/iter/coder_08b.md`. {H2_DESV}
+- Cifras (código 0543fb0, PYTHONHASHSEED = 0, 1 y 12345 con salidas idénticas; reportes en
+  `informes/validation/it8b/` del respaldo, informe en `informes/iter/informe_08b.md`):
+  - Banco A: 24/24 PASS. Banco H: 23 PASS y 3 FAIL no P0 (H4 ×2 y H6, límites ya conocidos).
+  - **Banco H2: dos P0 sin cumplir. No se bajó ningún piso.**
+    - **H10′ = 0.60 < 0.90.** La clase 1 tiene 35 relaciones (HF1: 22, H4: 13) y 21 son correctas;
+      ninguna de las 14 incorrectas es una dirección invertida (por solo existencia también da
+      0.60). En HF1, 10 de las 22 de clase 1 son espurias entre series cargadas por el factor:
+      la guardia de factores no las separa (el riesgo abierto de 8a, vuelta 9). Sin HF1, 11/13 =
+      0.85 seguiría bajo el piso. Espurias por latente en la clase 1: 11/239 = 0.046 (≤ 0.10, PASS).
+    - **HF3 = 4/5 < 5/5.** En 4 semillas la espuria Xa(t−1)→Xb queda en la clase 3 con un plan
+      que nombra RV y entorno; en la quinta ni siquiera es candidata. El piso exige 5/5.
+    - HF1, HF2, HN2 y HR1 cumplen. HN1, HB1, HB2, HP1 y HA1 siguen en SKIP (no P0; R68–R71).
 
 ## 3. Claves eliminadas de `configs/default.yaml` por no implementadas (R26b)
 
