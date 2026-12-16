@@ -1337,8 +1337,9 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
 
     Sin F1, el eje A es BY sobre ``dep_p``. Con F1 (M1), BY sobre p_A = min(1, 2·min(p_sin,
     p_con)); el diseño d «rechaza» si min(1, 2·p_d) no supera el umbral de BY. Entre las
-    replicadas: rechaza el diseño con factores ⇒ ``descartada[factores]`` (solo él o ambos);
-    solo el diseño sin factores ⇒ ``indicada[factores]``.
+    replicadas: rechazan ambos diseños ⇒ ``descartada[factores]``; solo el diseño con factores
+    ⇒ ``no_distinguible[solo_con_factores]`` (8b); solo el diseño sin factores ⇒
+    ``indicada[factores]``.
     """
     artefact = []
     for f in H["flags"].astype(str):
@@ -1374,7 +1375,15 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
         m = np.isfinite(p_sin).astype(int) + np.isfinite(p_con).astype(int)
         for i in np.flatnonzero(rep & ok):
             rej_con = min(1.0, m[i] * p_con[i]) <= cut
-            C[i] = "descartada[factores]" if rej_con else "indicada[factores]"
+            rej_sin = min(1.0, m[i] * p_sin[i]) <= cut
+            if not rej_con:
+                C[i] = "indicada[factores]"
+            elif rej_sin:
+                C[i] = "descartada[factores]"
+            else:
+                # 8b (guardia de factores): la dependencia solo aparece al condicionar en un
+                # puntaje estimado (posible colisionador o error de medida): no descarta nada.
+                C[i] = "no_distinguible[solo_con_factores]"
     for i, c in enumerate(C):
         if c.startswith("indicada"):
             alt = class2_alternatives(H.iloc[i])

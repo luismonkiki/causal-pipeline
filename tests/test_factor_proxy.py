@@ -60,3 +60,19 @@ def test_proxy_residual_zero_outside_factor():
     fm = estimate_factors((X - X.mean(0)) / X.std(0), [f"X{i}" for i in range(30)], 1)
     assert fm.proxy_residual_corr(20, 21, (21,)) == 0.0
     assert fm.proxy_residual_corr(0, 21, (21,)) == 0.0
+
+
+def test_axis_C_requires_both_designs():
+    """8b: si solo el diseño con factores rechaza, el eje C no descarta el confusor."""
+    import pandas as pd
+    from types import SimpleNamespace
+
+    from causal_pipeline.hypotheses import _axes
+    n = 40
+    H = pd.DataFrame({"flags": [""] * n, "direction_basis": ["tiempo"] * n,
+                      "dep_p": [1e-12, 0.5] + [0.9] * (n - 2),
+                      "dep_p_factores": [1e-12, 1e-12] + [0.9] * (n - 2),
+                      "_fac_ok": [True] * n})
+    H = _axes(H, 0.05, SimpleNamespace(available=True))
+    assert H.eje_C[0] == "descartada[factores]" and H.clase[0] == 1
+    assert H.eje_C[1] == "no_distinguible[solo_con_factores]" and H.clase[1] == 3
