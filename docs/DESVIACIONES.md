@@ -707,3 +707,7 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - HH2 (`hgen.nonlin_common`): confusión no lineal observada.
 
   Sus aristas van a `EDGES_INFO` y no entran en H10′; no tienen piso hasta que Luis decida. Hallazgo: casi no pasan pares nulos, pero hay muchas direcciones invertidas en las clases 1/3. En HH2 vienen de v-estructuras falsas; en HH1, de LiNGAM con ruido heterocedástico.
+- **IT10-3a (guardia de LiNGAM por heterocedasticidad, experimento 5 en `informe_10.md`).** En D, para filas `-->` con rezago 0 y base `lingam`, se aplica Breusch–Pagan studentizado de Koenker al residuo de t sobre [s, Z₁].
+  - Si p < α: bandera INFO `lingam_heterocedastico`; la base cae a `cpdag` si la mayoría estricta de los grafos no LiNGAM de D orienta igual, y si no a `ninguna`.
+  - Columna nueva `lingam_het_p`; esquema `hyp-2.4`.
+  - Decisión de Luis: HH1 y HH2 siguen INFO hasta cerrar IT10-3a/3b; después entran a H10′.

@@ -232,7 +232,7 @@ Qué más entrega para leer las clases:
   comprobable: no linealidad (RESET o HSIC entre s y el residuo de t) y cambio del mecanismo de t
   (CUSUM-κ). Si alguna avisa, `eje_C` queda como `indicada[factores;alternativa=...]`, la fila cae
   a la clase 3 o 4 y el texto dice «causa común no medida o {alternativa}».
-- `subestado_clase5` (esquema `hyp-2.3`): en la clase 5 toma uno de estos valores:
+- `subestado_clase5` (esquema `hyp-2.4`): en la clase 5 toma uno de estos valores:
   - `artifact_suspected`;
   - `not_evaluable`;
   - `invalid_test` (residuos no blancos);
@@ -252,7 +252,7 @@ Qué más entrega para leer las clases:
 Cifras medidas en el banco H2 (5 semillas, `causal-pipeline bench --level H2`):
 {H2_CIFRAS}
 
-### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.3`)
+### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.4`)
 
 Para buscar relaciones no estudiadas sin marco teórico, `generate_hypotheses` produce
 **hipótesis** con un mapa de identificación: tres ejes independientes y una clase derivada
@@ -307,6 +307,11 @@ Procedimiento:
    `no_gaussianidad`, `v_estructura`, `prior`, `ninguna`). Las aristas `---`, `o-o`, `x-x`,
    `<->` y `o->` tienen base `ninguna`: su texto es «s — t (dirección no identificada)», nunca
    usa flecha, y **el orden `source`/`target` de esas filas es arbitrario**.
+   Guardia de LiNGAM (IT10-3a): LiNGAM supone que el error de t es independiente de sus padres.
+   En D se prueba con Breusch–Pagan studentizado (Koenker) del residuo de t sobre [s, pa_D(t)∖{s}]
+   (columna `lingam_het_p`). Si p < α, la fila lleva la bandera informativa
+   `lingam_heterocedastico` y la base `lingam` se retira: queda `cpdag` solo si la mayoría de
+   los grafos no LiNGAM de D orientan igual, y si no `ninguna`. La flecha nunca se invierte.
 5. **Eje C, confusión:** en esta versión solo la fuente F1. Con factores disponibles, entre las
    replicadas: si rechaza el diseño con F(t)…F(t−τ) (solo o junto con el diseño sin
    factores), `descartada[factores]`; si solo rechaza el diseño sin factores (el ajuste

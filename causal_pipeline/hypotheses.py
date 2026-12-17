@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.3"  # IT10-1: subestados unstable_mechanism y designs_disagree
+HYP_SCHEMA_VERSION = "hyp-2.4"  # IT10-3a: guardia de LiNGAM por heterocedasticidad (lingam_het_p)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -50,7 +50,7 @@ CLASS_LABELS = {1: "causal_bajo_supuesto", 2: "factor_comun", 3: "candidata_no_d
                 4: "asociacion_sin_direccion", 5: "artefacto_o_no_replicada"}
 HYP_COLUMNS = [
     "rank_evidence", "rank_novelty", "source", "target", "lag", "edge_type", "clase", "clase_label",
-    "ejes", "eje_A", "eje_B", "eje_C", "direction_basis", "dep_p", "dep_q", "dep_p_factores",
+    "ejes", "eje_A", "eje_B", "eje_C", "direction_basis", "lingam_het_p", "dep_p", "dep_q", "dep_p_factores",
     "dep_q_factores", "dep_p_A", "effect_factores", "rv", "rv_a05", "bench_var", "effect_adj_k1", "t_adj_k1",
     "robust_k1", "k_bench", "reverse_granger_p", "rho_innov",
     "evidence_level", "evidence_label", "evidence_reasons", "flags", "adjacency_freq", "directed_stability",
@@ -78,7 +78,7 @@ PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
 # puesto dentro de su clase, sin cambiar la clase.
 INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posible",
               "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local",
-              "sin_solapamiento_factores")
+              "sin_solapamiento_factores", "lingam_heterocedastico")
 # Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
 ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
                   "estacionalidad_comun": "estacional"}
@@ -308,6 +308,46 @@ def lingam_orientation_agrees(per_algorithm: dict, source: str, target: str) -> 
         if e is not None and e.edge_type == "-->" and e.source == source and e.target == target:
             return True
     return False
+
+
+def koenker_bp_p(e: np.ndarray, R: np.ndarray) -> float:
+    """IT10-3a: Breusch–Pagan studentizado (Koenker 1981): n·R² de e² sobre [1, R] ~ χ²_k.
+
+    Robusto a errores no gaussianos (el BP clásico rechaza de más con ellos). NaN si no hay
+    regresores o si e² es constante."""
+    e = np.asarray(e, dtype=float)
+    R = np.asarray(R, dtype=float).reshape(len(e), -1)
+    k = R.shape[1]
+    e2 = e ** 2
+    if k == 0 or len(e) <= k + 1 or e2.var() <= 0:
+        return float("nan")
+    M = np.column_stack([np.ones(len(e)), R])
+    b, *_ = np.linalg.lstsq(M, e2, rcond=None)
+    r2 = 1 - float(((e2 - M @ b) ** 2).sum()) / float(((e2 - e2.mean()) ** 2).sum())
+    return float(stats.chi2.sf(len(e) * max(r2, 0.0), k))
+
+
+def nonlingam_orients(per_algorithm: dict, source: str, target: str) -> bool:
+    """IT10-3a: True si, entre los grafos NO LiNGAM de D que dirigen la arista (rezago 0), la
+    mayoría estricta la orienta source → target (y al menos uno lo hace)."""
+    fwd = rev = 0
+    for a, g in (per_algorithm or {}).items():
+        if any(k in str(a).lower() for k in LINGAM_ALGS):
+            continue
+        try:
+            e = g.edge(source, target, 0)
+        except ValueError:
+            continue
+        if e is None:
+            continue
+        et = e.edge_type
+        if et == "-->":
+            fwd += e.source == source
+            rev += e.source == target
+        elif et == "<--":
+            fwd += e.target == source
+            rev += e.target == target
+    return fwd >= 1 and fwd > rev
 
 
 AXIS_B = {"tiempo": "tiempo", "lingam": "no_gaussianidad", "cpdag": "v_estructura",
@@ -850,6 +890,17 @@ def generate_hypotheses(
               if r.edge_type == "-->" and lag == 0 else None)
         row["direction_basis"] = direction_basis(r.edge_type, lag, r.prior_status, r.flags,
                                                  getattr(r, "algorithms", ""), la)
+        # IT10-3a: el error de t debe ser independiente de sus padres (LiNGAM). BP-Koenker en D
+        # sobre el diseño 1; si falla, la base cae a «cpdag» solo si los grafos no LiNGAM de D
+        # orientan igual, si no a «ninguna» (nunca se invierte la flecha).
+        row["lingam_het_p"] = np.nan
+        if row["direction_basis"] == "lingam" and lag == 0:
+            hp = _lingam_het_p(Xd, iu_designs(s, t, lag, parents, mode, tau_max)[0])
+            row["lingam_het_p"] = hp
+            if np.isfinite(hp) and hp < float(res.config.get("alpha", 0.05)):
+                flags.append("lingam_heterocedastico")
+                row["direction_basis"] = ("cpdag" if nonlingam_orients(res.per_algorithm, r.source,
+                                                                       r.target) else "ninguna")
         row.update(_axis_inputs(Xc, Xd, fm, names, s, t, lag, parents, mode, tau_max))
         if row.pop("_fac_positivity", False):
             flags.append("sin_solapamiento_factores")
@@ -1071,6 +1122,17 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
         out.update(rv=np.nan, rv_a05=np.nan, bench_var="ninguna", effect_adj_k1=np.nan,
                    t_adj_k1=np.nan, robust_k1=False, k_bench=np.nan)
     return out
+
+
+def _lingam_het_p(Xd: np.ndarray, design) -> float:
+    """IT10-3a: p de BP-Koenker del residuo de t sobre [1, s, Z₁] en D (NaN sin datos)."""
+    y, x, Z, _ = design.build(Xd)
+    if len(y) < MIN_OBS_PER_PARAM * (Z.shape[1] + 2):
+        return float("nan")
+    R = np.column_stack([x, Z]) if Z.size else x.reshape(-1, 1)
+    M = np.column_stack([np.ones(len(y)), R])
+    b, *_ = np.linalg.lstsq(M, y, rcond=None)
+    return koenker_bp_p(y - M @ b, R)
 
 
 def _r2_x_on_z(x: np.ndarray, Z: np.ndarray) -> float:

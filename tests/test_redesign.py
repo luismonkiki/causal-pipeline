@@ -1261,3 +1261,30 @@ def test_iu_disagree_flag_it101():
     assert list(out["_iu_disagree"]) == [False, True, False]
     assert list(out["eje_A"]) == ["replicada", "no_replicada", "no_replicada"]
     assert np.isfinite(out["dep_q"]).all()
+
+
+def test_koenker_bp_it103a():
+    """IT10-3a: BP-Koenker no rechaza de más con errores t3 homocedásticos y detecta
+    errores de escala exp(0.8·x)."""
+    rng = np.random.default_rng(0)
+    rej = 0
+    for _ in range(200):
+        x = rng.normal(size=400)
+        rej += hyp.koenker_bp_p(rng.standard_t(3, size=400), x) < 0.05
+    assert rej / 200 <= 0.10
+    x = rng.normal(size=400)
+    assert hyp.koenker_bp_p(np.exp(0.8 * x) * rng.normal(size=400), x) < 0.01
+    assert np.isnan(hyp.koenker_bp_p(np.ones(10), np.arange(10.0)))
+
+
+def test_nonlingam_orients_it103a():
+    """IT10-3a: la base de reemplazo exige mayoría estricta de grafos no LiNGAM s → t."""
+    from causal_pipeline.graph import CausalGraph, Edge
+
+    def g(edges):
+        return CausalGraph(["a", "b"], [Edge(u, v) for u, v in edges])
+    fwd, rev, none = g([("a", "b")]), g([("b", "a")]), g([])
+    lin = g([("a", "b")])
+    assert hyp.nonlingam_orients({"pc": fwd, "ges": fwd, "boss": rev}, "a", "b")
+    assert not hyp.nonlingam_orients({"pc": fwd, "ges": rev}, "a", "b")
+    assert not hyp.nonlingam_orients({"pc": none, "directlingam": lin}, "a", "b")
