@@ -8,6 +8,7 @@ reporte usa para la tabla de precisión por nivel (H10).
 from __future__ import annotations
 
 import logging
+import os
 import warnings
 from typing import Callable
 
@@ -22,6 +23,14 @@ logger = logging.getLogger("causal_pipeline.benchmarks")
 
 # Réplicas de remuestreo en el nivel H (presupuesto < 30 min en 2 núcleos; ver DESVIACIONES)
 N_BOOT_H = 20
+# IT10-4: desplazamiento de semillas (variable de entorno; 0 por defecto = banco estándar).
+# Con otro valor, el banco corre sobre semillas que nunca usó (evaluación fuera de muestra).
+SEED_OFFSET = int(os.environ.get("CAUSAL_BENCH_SEED_OFFSET", "0"))
+
+
+def sd(s: int) -> int:
+    """IT10-4: semilla efectiva del índice ``s`` (datos y pipeline)."""
+    return int(s) + SEED_OFFSET
 EDGES: list[dict] = []  # registros por arista de la última ejecución (para H10 y el reporte)
 
 
@@ -81,7 +90,7 @@ def _ts_correct(h: pd.DataFrame, links, names) -> list[bool]:
 
 def case_H1(n_seeds=5):
     ok = 0
-    for s in range(n_seeds):
+    for s in map(sd, range(n_seeds)):
         rng = np.random.default_rng(s)
         df = pd.DataFrame(rng.laplace(size=(1000, 30)), columns=[f"V{i}" for i in range(30)])
         h = _gh(df, mode="tabular", seed=s).hypotheses
@@ -92,7 +101,7 @@ def case_H1(n_seeds=5):
 
 def case_H2(n_seeds=5):
     counts = []
-    for s in range(n_seeds):
+    for s in map(sd, range(n_seeds)):
         h = _gh(hgen.ar1_independent(s, p=30, T=600), mode="timeseries", seed=s).hypotheses
         _record("H2", "sin_violaciones", h, [False] * len(h))
         counts.append(int((h.evidence_level >= 2).sum()))
@@ -103,7 +112,7 @@ def case_H2(n_seeds=5):
 
 def case_H3(n_seeds=5):
     ok, n_cand = 0, 0
-    for s in range(n_seeds):
+    for s in map(sd, range(n_seeds)):
         h = _gh(hgen.seasonal_common(s, T=240), mode="timeseries", seed=s).hypotheses
         _record("H3", "dificil", h, [False] * len(h))
         n_cand += len(h)
@@ -115,7 +124,7 @@ def case_H3(n_seeds=5):
 def case_H4(n_seeds=5):
     from sklearn.metrics import roc_auc_score
     lat_lv, true_lv = [], []
-    for s in range(n_seeds):
+    for s in map(sd, range(n_seeds)):
         df, W, lat, _ = hgen.gen_tabular(2000, 10, "laplace", 0.0, 0.15, 10_000 + s)
         h = _gh(df, mode="tabular", seed=s).hypotheses
         ix = {c: i for i, c in enumerate(df.columns)}
@@ -165,7 +174,7 @@ def _hidden_rows(h, ab, names):
 
 def case_H5(n_seeds=5):
     reached4, ge2, found = 0, 0, 0
-    for s in range(n_seeds):
+    for s in map(sd, range(n_seeds)):
         df, links, ab = hgen.var_hidden(s)
         h = _gh(df, mode="timeseries", seed=s).hypotheses
         c5 = _ts_correct(h, links, list(df.columns))
@@ -184,7 +193,7 @@ def case_H5(n_seeds=5):
 
 def _h6_core(n_seeds, T, change_at, confirm_frac):
     ok, found, lv4 = 0, 0, 0
-    for s in range(n_seeds):
+    for s in map(sd, range(n_seeds)):
         df, links, ab = hgen.var_hidden(s, T=T, latent_var_change=3.0, change_at=change_at)
         h = _gh(df, mode="timeseries", seed=s, confirm_frac=confirm_frac).hypotheses
         c6 = _ts_correct(h, links, list(df.columns))
@@ -223,7 +232,7 @@ def case_H6b(n_seeds=5):
 
 def case_H7(n_seeds=5):
     lv, lag_ok, tot = [], True, 0
-    for s in range(n_seeds):
+    for s in map(sd, range(n_seeds)):
         df, truth = hgen.monetary_chain(s, T=500)
         h = _gh(df, mode="timeseries", seed=s).hypotheses
         _record("H7", "sin_violaciones", h,
@@ -243,7 +252,7 @@ def case_H7(n_seeds=5):
 
 def case_H8(n_seeds=5):
     lv, noinv, tot = [], 0, 0
-    for s in range(n_seeds):
+    for s in map(sd, range(n_seeds)):
         df, links = hgen.var_env_noise(s)
         h = _gh(df, mode="timeseries", seed=s).hypotheses
         corr = _ts_correct(h, links, list(df.columns))
@@ -264,7 +273,7 @@ def case_H8(n_seeds=5):
 
 def case_H9(n_seeds=5):
     hit, tot, warned = 0, 0, 0
-    for s in range(n_seeds):
+    for s in map(sd, range(n_seeds)):
         df, links = hgen.var_break_flip(s)
         r = _gh(df, mode="timeseries", seed=s, confirm_frac=0.7)
         h = r.hypotheses

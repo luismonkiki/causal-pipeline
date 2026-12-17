@@ -248,3 +248,19 @@ def test_hh_generators_it102():
     assert (W2[0, 1:7] != 0).all() and (W2[0, 7:] == 0).all() and int((W2[1:, 1:] != 0).sum()) == 3
     assert np.array_equal(W, hgen.hetero_common(3)[1])
     assert "HH1" in level_h2.CASES and "HH1" not in level_h2.H2_SOURCES  # no entran en H10′
+
+
+def test_seed_offset_it104(monkeypatch):
+    """IT10-4: sin la variable de entorno el banco usa sus semillas de siempre; con offset,
+    datos y semilla del pipeline se desplazan juntos."""
+    import os
+    from causal_pipeline.benchmarks import level_h, level_h2
+
+    if "CAUSAL_BENCH_SEED_OFFSET" not in os.environ:
+        assert level_h.SEED_OFFSET == 0
+    monkeypatch.setattr(level_h, "SEED_OFFSET", 0)
+    assert level_h.sd(3) == 3
+    assert level_h2.SPEC_BUILDERS["HH1"](2)[1][2]["seed"] == 1
+    monkeypatch.setattr(level_h, "SEED_OFFSET", 100)
+    assert level_h.sd(3) == 103
+    assert level_h2.SPEC_BUILDERS["HH1"](2)[1] == ("HH1", 1, dict(mode="tabular", seed=101, large=False))

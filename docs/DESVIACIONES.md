@@ -715,3 +715,4 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - HH1 invertidas 12 → 5 y H10′ 0.909 → 0.952.
   - No cumple el criterio: HH2 erróneas 21, con piso ≤ 13, y recall de HH1 6, con piso ≥ 12.
   - El siguiente paso es el experimento 7, con semillas nuevas (ver `informe_10.md`).
+- **IT10-4 (infraestructura).** `CAUSAL_BENCH_SEED_OFFSET` (0 por defecto): `level_h.sd(s)` desplaza juntas las semillas de los datos y del pipeline en el banco H/H2, para evaluar en semillas nuevas. Con 0, HH1/HH2 dan resultados idénticos a `it10-2`.

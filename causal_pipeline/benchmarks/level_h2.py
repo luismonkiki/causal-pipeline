@@ -63,21 +63,21 @@ def _job(spec):
     kw = dict(kw)
     large = kw.pop("large", True)
     if kind == "HF3":
-        df = hgen.var_hidden(s, noise="gauss")[0]
+        df = hgen.var_hidden(level_h.sd(s), noise="gauss")[0]
     elif kind == "HN2p":
-        df = hgen.gauss_pair(s, kw.pop("pair_kind"))[0]
+        df = hgen.gauss_pair(level_h.sd(s), kw.pop("pair_kind"))[0]
     elif kind == "HF1":
-        df = hgen.factor_var(s, k=10)[0]
+        df = hgen.factor_var(level_h.sd(s), k=10)[0]
     elif kind == "HF2":
-        df = hgen.hub_var(s, lag=kw.pop("hub_lag"))[0]
+        df = hgen.hub_var(level_h.sd(s), lag=kw.pop("hub_lag"))[0]
     elif kind == "HH1":
-        df = hgen.hetero_common(s)[0]
+        df = hgen.hetero_common(level_h.sd(s))[0]
     elif kind == "HH2":
-        df = hgen.nonlin_common(s)[0]
+        df = hgen.nonlin_common(level_h.sd(s))[0]
     elif kind == "HN2":
-        df = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + s)[0]
+        df = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + level_h.sd(s))[0]
     elif kind == "HR1":
-        df = hgen.realistic32(s)
+        df = hgen.realistic32(level_h.sd(s))
         if "budget_ratio" in kw:
             kw["budget"] = level_h.bench_budget(max_lag_param_ratio=kw.pop("budget_ratio"))
         kw["domains"] = hgen.REAL32_DOMAINS
@@ -129,20 +129,20 @@ def _rec(case, h: pd.DataFrame, correct, latent, exists):
 
 
 def _specs_HF1(n):
-    return [("HF1", s, dict(mode="timeseries", seed=s)) for s in range(n)]
+    return [("HF1", s, dict(mode="timeseries", seed=level_h.sd(s))) for s in range(n)]
 
 
 def _specs_HF2(n, lag=1):
-    return [("HF2", s, dict(mode="timeseries", seed=s, hub_lag=lag)) for s in range(n)]
+    return [("HF2", s, dict(mode="timeseries", seed=level_h.sd(s), hub_lag=lag)) for s in range(n)]
 
 
 def _specs_HF3(n):
-    return [("HF3", s, dict(mode="timeseries", seed=s, large=False)) for s in range(n)]
+    return [("HF3", s, dict(mode="timeseries", seed=level_h.sd(s), large=False)) for s in range(n)]
 
 
 def _specs_HN2(n):
-    specs = [("HN2", s, dict(mode="tabular", seed=s)) for s in range(n)]
-    return specs + [("HN2p", s, dict(mode="tabular", seed=s, large=False, pair_kind=k))
+    specs = [("HN2", s, dict(mode="tabular", seed=level_h.sd(s))) for s in range(n)]
+    return specs + [("HN2p", s, dict(mode="tabular", seed=level_h.sd(s), large=False, pair_kind=k))
                     for s in range(n) for k in HN2_PAIR_KINDS]
 
 
@@ -151,7 +151,7 @@ def _specs_HR1(n):
 
 
 def _specs_HH(kind):
-    return lambda n: [(kind, s, dict(mode="tabular", seed=s, large=False)) for s in range(n)]
+    return lambda n: [(kind, s, dict(mode="tabular", seed=level_h.sd(s), large=False)) for s in range(n)]
 
 
 HN2_PAIR_KINDS = ("causa", "confusor", "causa_confusor")
@@ -196,7 +196,7 @@ def case_HF1(n_seeds=5):
     spur, true_ok, fac_ok, n_true = [], 0, 0, 0
     outs = _pmap(_specs_HF1(n_seeds))
     for s, (h, ft) in enumerate(outs):
-        _, links, loaded = hgen.factor_var(s, k=10)
+        _, links, loaded = hgen.factor_var(level_h.sd(s), k=10)
         names = [f"X{i}" for i in range(30)]
         ix = {n: i for i, n in enumerate(names)}
         lo = set(loaded)
@@ -224,7 +224,7 @@ def case_HF2(n_seeds=5, lag=1):
     ok, tot, zero_fac = 0, 0, 0
     outs = _pmap(_specs_HF2(n_seeds, lag))
     for s, (h, ft) in enumerate(outs):
-        _, links = hgen.hub_var(s, lag=lag)
+        _, links = hgen.hub_var(level_h.sd(s), lag=lag)
         names = [f"X{i}" for i in range(30)]
         ix = {n: i for i, n in enumerate(names)}
         truth = {(i, j, l) for (i, j, l) in links if i != j}
@@ -246,7 +246,7 @@ def case_HF3(n_seeds=5):
     cls1, plan_ok, found = [], 0, 0
     outs = _pmap(_specs_HF3(n_seeds))
     for s in range(n_seeds):
-        df, links, (a, b) = hgen.var_hidden(s, noise="gauss")
+        df, links, (a, b) = hgen.var_hidden(level_h.sd(s), noise="gauss")
         h = outs[s][0]
         names = list(df.columns)
         ix = {n: i for i, n in enumerate(names)}
@@ -280,14 +280,14 @@ def case_HN2(n_seeds=5):
     outs, pairs = allout[:n_seeds], allout[n_seeds:]
     for s in range(n_seeds):
         for ki, kind in enumerate(kinds):
-            df, causal = hgen.gauss_pair(s, kind)
+            df, causal = hgen.gauss_pair(level_h.sd(s), kind)
             h = pairs[s * len(kinds) + ki][0]
             corr = [causal and a == "x" and b == "y" for a, b in zip(h.source, h.target)]
             lat = [not causal] * len(h)
             _rec(f"HN2_{kind}", h, corr, lat,
                  [causal and {a, b} == {"x", "y"} for a, b in zip(h.source, h.target)])
             (cause1 if causal else conf1).extend(list(h.clase == 1))
-        df, W, latp, _ = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + s)
+        df, W, latp, _ = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + level_h.sd(s))
         h = outs[s][0]
         ix = {c: i for i, c in enumerate(df.columns)}
         adj = [W[ix[a], ix[b]] != 0 or W[ix[b], ix[a]] != 0 for a, b in zip(h.source, h.target)]
@@ -359,7 +359,7 @@ def _case_HH(case, gen, n_seeds, what):
     null13, tp13, n13, n_true, found = 0, 0, 0, 0, 0
     n_null = 0
     for s, (h, _) in enumerate(outs):
-        df, W = gen(s)
+        df, W = gen(level_h.sd(s))
         ix = {c: i for i, c in enumerate(df.columns)}
         n_true += int((W != 0).sum())
         for r in h.to_dict("records"):
