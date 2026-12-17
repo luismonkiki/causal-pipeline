@@ -205,3 +205,34 @@ def test_confusion_table_n06(monkeypatch):
     assert M.loc["causal_correcta", 1] == 1 and M.loc["causal_otra_direccion", 4] == 1
     assert M.loc["latente", 2] == 1 and M.loc["latente", 1] == 1 and M.loc["sin_relacion", 5] == 1
     assert int(M.values.sum()) == 5
+
+
+def test_class5_substate_table_it96(monkeypatch):
+    from causal_pipeline.benchmarks import level_h, level_h2
+    recs = [dict(case="X", clase=5, correct=True, exists=True, latent=False,
+                 subestado_clase5="insufficient_power"),
+            dict(case="X", clase=5, correct=False, exists=False, latent=False,
+                 subestado_clase5="not_replicated"),
+            dict(case="X", clase=3, correct=True, exists=True, latent=False, subestado_clase5=""),
+            dict(case="X", clase=5, correct=True, exists=True, latent=False)]
+    monkeypatch.setattr(level_h2, "EDGES2", recs)
+    monkeypatch.setattr(level_h, "EDGES", [])
+    T = level_h2.class5_substate_table()
+    assert T.loc["causal_correcta", "insufficient_power"] == 1
+    assert T.loc["causal_correcta", "sin_dato"] == 1
+    assert T.loc["sin_relacion", "not_replicated"] == 1
+    assert int(T.values.sum()) == 3
+
+
+def test_source_job_keeps_existing_edges(monkeypatch):
+    """Revisor IT9: en serie, _source_job no borra las aristas ya registradas."""
+    from causal_pipeline.benchmarks import level_h, level_h2
+    monkeypatch.setattr(level_h, "EDGES", [{"case": "prev"}])
+
+    def fake(n):
+        level_h.EDGES.append({"case": "new"})
+        return []
+    monkeypatch.setitem(level_h.CASES, "HX", fake)
+    res, edges, err = level_h2._source_job("HX")
+    assert err is None and edges == [{"case": "new"}]
+    assert level_h.EDGES == [{"case": "prev"}]

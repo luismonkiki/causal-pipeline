@@ -55,6 +55,15 @@ def run_cases(level: str, cases: Sequence[str] | None = None, seeds: int | None 
         if unknown:
             raise ValueError(f"Casos desconocidos para el nivel {level}: {sorted(unknown)}")
         registry = {k: registry[k] for k in cases}
+    if level in ("H", "H2", "all"):
+        level_h2.reset_cache()
+    if level in ("H2", "all"):
+        # IT9-7: todas las corridas de H2 (y las fuentes de H que H10′ correrá) en una sola cola.
+        # Las fuentes solo se precargan si también corren casos H2 con corridas (banco completo);
+        # con H10′ solo, se corren cuando H10′ las pida, como antes.
+        full = "H10p" in registry and any(k in level_h2.SPEC_BUILDERS for k in registry)
+        srcs = [k for k in level_h2.H_SOURCES if k not in registry] if full else []
+        level_h2.prefetch({k: (seeds or d) for k, (_, d) in registry.items()}, srcs)
     rows = []
     for name, (fn, default_seeds) in registry.items():
         t0 = time.perf_counter()
@@ -175,6 +184,20 @@ def write_report(df: pd.DataFrame, out_dir: Path) -> None:
             (f"{cm.loc[[k for k, cs in ideal.items() if c in cs], c].sum() / col[c]:.2f}"
              if col[c] else "—") for c in cm.columns) + " | | |")
         cm.to_csv(Path(out_dir) / "confusion_classes.csv", encoding="utf-8")
+    if "H2" in set(df.level):
+        E = level_h2._pooled_edges()
+        if not E.empty:  # IT9-9: aristas de H10′, para comparar corridas arista por arista
+            E.to_csv(Path(out_dir) / "edges_h10p.csv", index=False, encoding="utf-8")
+    c5 = level_h2.class5_substate_table()
+    if "H2" in set(df.level) and not c5.empty:
+        lines += ["", "## Nivel H2: clase 5 por verdad × subestado (IT9-6, informativa)", "",
+                  "insufficient_power = la potencia aproximada en C es < 0.80; not_replicated = "
+                  "con potencia suficiente, no se replicó; sin_dato = la fila no trae subestado.", "",
+                  "| Verdad | " + " | ".join(c5.columns) + " | Total |",
+                  "|---|" + "---|" * (len(c5.columns) + 1)]
+        for v, row in c5.iterrows():
+            lines.append(f"| {v} | " + " | ".join(str(int(x)) for x in row) + f" | {int(row.sum())} |")
+        c5.to_csv(Path(out_dir) / "class5_substates.csv", encoding="utf-8")
     lines += ["", "## Versiones", ""] + [f"- {k}: {v}" for k, v in _versions().items()]
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 

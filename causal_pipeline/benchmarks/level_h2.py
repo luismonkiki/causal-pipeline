@@ -50,6 +50,7 @@ def _cr(case, metric, value, thr, comp, seeds, **kw) -> CaseResult:
 
 
 def _gh(df, large=False, **kw):
+    kw.setdefault("budget", level_h.bench_budget())
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return generate_hypotheses(df, **{"n_bootstrap": N_BOOT_H2_LARGE if large else N_BOOT_H2,
@@ -72,10 +73,9 @@ def _job(spec):
     elif kind == "HN2":
         df = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + s)[0]
     elif kind == "HR1":
-        from ..api import Budget
         df = hgen.realistic32(s)
         if "budget_ratio" in kw:
-            kw["budget"] = Budget(max_lag_param_ratio=kw.pop("budget_ratio"))
+            kw["budget"] = level_h.bench_budget(max_lag_param_ratio=kw.pop("budget_ratio"))
         kw["domains"] = hgen.REAL32_DOMAINS
     else:
         raise ValueError(kind)
@@ -83,12 +83,33 @@ def _job(spec):
     return r.hypotheses, r.factores_comunes()
 
 
+# IT9-7: caché de corridas ya hechas (las llena ``prefetch``). Cada corrida es independiente y
+# determinista, así que tomarla del caché da el mismo resultado que correrla en el caso.
+_JOB_CACHE: dict[str, tuple] = {}
+_SRC_CACHE: dict[str, tuple] = {}
+
+
+def _key(spec) -> str:
+    kind, s, kw = spec
+    return repr((kind, s, sorted(kw.items())))
+
+
+def reset_cache() -> None:
+    _JOB_CACHE.clear()
+    _SRC_CACHE.clear()
+
+
 def _pmap(specs):
-    """Corre las corridas en ``WORKERS`` procesos (``spawn``); con 1, en serie."""
-    if WORKERS <= 1 or len(specs) <= 1:
-        return [_job(sp) for sp in specs]
-    with ProcessPoolExecutor(max_workers=WORKERS, mp_context=get_context("spawn")) as ex:
-        return list(ex.map(_job, specs))
+    """Corre las corridas que no están en el caché en ``WORKERS`` procesos (``spawn``); con 1,
+    en serie. Devuelve los resultados en el orden de ``specs``."""
+    miss = [sp for sp in specs if _key(sp) not in _JOB_CACHE]
+    if WORKERS <= 1 or len(miss) <= 1:
+        outs = [_job(sp) for sp in miss]
+    else:
+        with ProcessPoolExecutor(max_workers=WORKERS, mp_context=get_context("spawn")) as ex:
+            outs = list(ex.map(_job, miss))
+    fresh = {_key(sp): o for sp, o in zip(miss, outs)}
+    return [fresh[_key(sp)] if _key(sp) in fresh else _JOB_CACHE[_key(sp)] for sp in specs]
 
 
 def _rec(case, h: pd.DataFrame, correct, latent, exists):
@@ -99,7 +120,60 @@ def _rec(case, h: pd.DataFrame, correct, latent, exists):
         ex = bool(ex) or bool(c)
         EDGES2.append({"case": case, "clase": int(r["clase"]), "correct": bool(c), "exists": ex,
                        "latent": bool(lt) and not ex, "source": r["source"], "target": r["target"],
-                       "lag": int(r["lag"])})
+                       "lag": int(r["lag"]),
+                       "subestado_clase5": str(r.get("subestado_clase5", "") or "")})
+
+
+def _specs_HF1(n):
+    return [("HF1", s, dict(mode="timeseries", seed=s)) for s in range(n)]
+
+
+def _specs_HF2(n, lag=1):
+    return [("HF2", s, dict(mode="timeseries", seed=s, hub_lag=lag)) for s in range(n)]
+
+
+def _specs_HF3(n):
+    return [("HF3", s, dict(mode="timeseries", seed=s, large=False)) for s in range(n)]
+
+
+def _specs_HN2(n):
+    specs = [("HN2", s, dict(mode="tabular", seed=s)) for s in range(n)]
+    return specs + [("HN2p", s, dict(mode="tabular", seed=s, large=False, pair_kind=k))
+                    for s in range(n) for k in HN2_PAIR_KINDS]
+
+
+def _specs_HR1(n):
+    return [("HR1", s, dict(seed=0, **kw)) for s in range(n) for kw in HR1_CONFIGS.values()]
+
+
+HN2_PAIR_KINDS = ("causa", "confusor", "causa_confusor")
+SPEC_BUILDERS: dict[str, Callable] = {"HF1": _specs_HF1, "HF2": _specs_HF2, "HF3": _specs_HF3,
+                                      "HN2": _specs_HN2, "HR1": _specs_HR1}
+
+
+def _task(t):
+    kind, arg = t
+    return _source_job(arg) if kind == "src" else _job(arg)
+
+
+def prefetch(case_seeds: dict[str, int], sources=()) -> None:
+    """IT9-7: corre de una vez, en una sola cola de ``WORKERS`` procesos, todas las corridas de
+    los casos H2 pedidos y los casos de origen de H que H10′ necesitará. Los casos después solo
+    leen el caché. No cambia los resultados (cada corrida es independiente y determinista); con
+    ``WORKERS`` ≤ 1 no hace nada."""
+    if WORKERS <= 1:
+        return
+    tasks = [("src", k) for k in sources if k not in _SRC_CACHE]
+    tasks += [("job", sp) for k, n in case_seeds.items() if k in SPEC_BUILDERS
+              for sp in SPEC_BUILDERS[k](n) if _key(sp) not in _JOB_CACHE]
+    if not tasks:
+        return
+    with ProcessPoolExecutor(max_workers=WORKERS, mp_context=get_context("spawn")) as ex:
+        for t, out in zip(tasks, ex.map(_task, tasks)):
+            if t[0] == "src":
+                _SRC_CACHE[t[1]] = out
+            else:
+                _JOB_CACHE[_key(t[1])] = out
 
 
 def _frac(x) -> float:
@@ -111,7 +185,7 @@ def _frac(x) -> float:
 
 def case_HF1(n_seeds=5):
     spur, true_ok, fac_ok, n_true = [], 0, 0, 0
-    outs = _pmap([("HF1", s, dict(mode="timeseries", seed=s)) for s in range(n_seeds)])
+    outs = _pmap(_specs_HF1(n_seeds))
     for s, (h, ft) in enumerate(outs):
         _, links, loaded = hgen.factor_var(s, k=10)
         names = [f"X{i}" for i in range(30)]
@@ -139,7 +213,7 @@ def case_HF1(n_seeds=5):
 
 def case_HF2(n_seeds=5, lag=1):
     ok, tot, zero_fac = 0, 0, 0
-    outs = _pmap([("HF2", s, dict(mode="timeseries", seed=s, hub_lag=lag)) for s in range(n_seeds)])
+    outs = _pmap(_specs_HF2(n_seeds, lag))
     for s, (h, ft) in enumerate(outs):
         _, links = hgen.hub_var(s, lag=lag)
         names = [f"X{i}" for i in range(30)]
@@ -161,7 +235,7 @@ def case_HF2(n_seeds=5, lag=1):
 
 def case_HF3(n_seeds=5):
     cls1, plan_ok, found = [], 0, 0
-    outs = _pmap([("HF3", s, dict(mode="timeseries", seed=s, large=False)) for s in range(n_seeds)])
+    outs = _pmap(_specs_HF3(n_seeds))
     for s in range(n_seeds):
         df, links, (a, b) = hgen.var_hidden(s, noise="gauss")
         h = outs[s][0]
@@ -192,11 +266,8 @@ def case_HF3(n_seeds=5):
 
 def case_HN2(n_seeds=5):
     conf1, cause1 = [], []
-    kinds = ("causa", "confusor", "causa_confusor")
-    specs = [("HN2", s, dict(mode="tabular", seed=s)) for s in range(n_seeds)]
-    specs += [("HN2p", s, dict(mode="tabular", seed=s, large=False, pair_kind=k))
-              for s in range(n_seeds) for k in kinds]
-    allout = _pmap(specs)
+    kinds = HN2_PAIR_KINDS
+    allout = _pmap(_specs_HN2(n_seeds))
     outs, pairs = allout[:n_seeds], allout[n_seeds:]
     for s in range(n_seeds):
         for ki, kind in enumerate(kinds):
@@ -237,8 +308,7 @@ def case_HR1(n_seeds=2):
     truth = hgen.REAL32_PLANTED | hgen.REAL32_WITHIN
     runs_ok, runs, top5_bad, literal23 = 0, 0, 0, 0
     detail = []
-    specs = [("HR1", s, dict(seed=0, **kw)) for s in range(n_seeds) for kw in HR1_CONFIGS.values()]
-    outs = iter(_pmap(specs))
+    outs = iter(_pmap(_specs_HR1(n_seeds)))
     for s in range(n_seeds):
         for cname in HR1_CONFIGS:
             h, ft = next(outs)
@@ -291,12 +361,16 @@ def mark_source(name: str, results=None, exc: BaseException | None = None) -> No
 
 def _source_job(k: str):
     """Un caso de H en un proceso aparte: (resultados, aristas registradas, error o None)."""
+    # En serie corre en el proceso principal: se guardan y restauran las aristas ya registradas.
+    saved = list(level_h.EDGES)
     level_h.EDGES.clear()
     try:
         res = level_h.CASES[k](level_h.DEFAULT_SEEDS.get(k, 5))
         return res, list(level_h.EDGES), None
     except Exception as exc:  # se reporta como fuente fallida (H10′ NO EVALUABLE)
         return None, list(level_h.EDGES), f"{type(exc).__name__}: {exc}"
+    finally:
+        level_h.EDGES[:] = saved
 
 
 def _pmap_sources(keys):
@@ -316,7 +390,10 @@ def _collect_sources() -> tuple[list[dict], list[str]]:
     # IT9-0: los casos de H que faltan corren en procesos aparte; cada uno devuelve sus aristas y
     # se juntan en el orden fijo de H_SOURCES (el resultado no depende del número de procesos).
     miss_h = [k for k in H_SOURCES if k not in SOURCE_STATUS]
-    for k, (res, edges, exc) in zip(miss_h, _pmap_sources(miss_h)):
+    todo = [k for k in miss_h if k not in _SRC_CACHE]
+    fresh = dict(zip(todo, _pmap_sources(todo)))
+    for k in miss_h:
+        res, edges, exc = fresh[k] if k in fresh else _SRC_CACHE[k]
         level_h.EDGES.extend(edges)
         if exc is not None:
             logger.warning("H10′: %s falló: %s", k, exc)
@@ -383,6 +460,21 @@ def confusion_table() -> pd.DataFrame:
     M = (pd.crosstab(E.verdad, E.clase).reindex(index=list(TRUTH_CATS), columns=[1, 2, 3, 4, 5])
          .fillna(0).astype(int))
     return M
+
+
+def class5_substate_table() -> pd.DataFrame:
+    """IT9-6: filas de la clase 5 por verdad × subestado (TEORIA §9). Muestra cuántas relaciones
+    verdaderas quedan en la clase 5 por falta de potencia y cuántas por no replicarse."""
+    E = _pooled_edges()
+    if E.empty or "clase" not in E:
+        return pd.DataFrame()
+    E = E[E.clase == 5]
+    if E.empty:
+        return pd.DataFrame()
+    sub = E.get("subestado_clase5", pd.Series("", index=E.index)).fillna("").replace("", "sin_dato")
+    E = E.assign(verdad=truth_category(E), subestado=sub)
+    return (pd.crosstab(E.verdad, E.subestado).reindex(index=list(TRUTH_CATS)).fillna(0)
+            .astype(int))
 
 
 def _no_eval(metric, value, thr, comp, why) -> CaseResult:

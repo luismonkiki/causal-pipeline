@@ -31,7 +31,16 @@ def _cr(case, metric, value, thr, comp, seeds, **kw) -> CaseResult:
     return CaseResult("H", case, metric, float(value), float(thr), comp, passed, seeds, **kw)
 
 
+def bench_budget(**kw):
+    """IT9-9: presupuesto del banco sin tope de tiempo. Con ``time_limit_s`` las réplicas se
+    recortan según el tiempo de reloj, y el resultado dependería de la carga de la máquina y del
+    número de procesos. El banco debe ser determinista."""
+    from ..api import Budget
+    return Budget(**{"time_limit_s": None, **kw})
+
+
 def _gh(df, **kw):
+    kw.setdefault("budget", bench_budget())
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return generate_hypotheses(df, **{"n_bootstrap": N_BOOT_H, **kw})
@@ -51,7 +60,8 @@ def _record(case, group, h: pd.DataFrame, correct, latent=None, exists=None):
         EDGES.append({"case": case, "group": group, "level": int(r["evidence_level"]),
                       "clase": int(r["clase"]), "correct": bool(c), "exists": bool(ex) or bool(c),
                       "latent": bool(lt) and not (bool(ex) or bool(c)),
-                      "source": r["source"], "target": r["target"], "lag": int(r["lag"])})
+                      "source": r["source"], "target": r["target"], "lag": int(r["lag"]),
+                      "subestado_clase5": str(r.get("subestado_clase5", "") or "")})
 
 
 def adjacent(h: pd.DataFrame, truth, names=None) -> list[bool]:
