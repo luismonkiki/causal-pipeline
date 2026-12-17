@@ -89,3 +89,6 @@ def test_class5_substate_rules():
     assert class5_substate({**base, "strength_D": float("nan")}) == "not_evaluable"
     assert class5_substate(base) == "not_replicated"            # 0.3/0.05 = 6 ⇒ potencia ≈ 1
     assert class5_substate({**base, "strength_D": 0.05}) == "insufficient_power"
+    # IT9-10: 0.15/0.05 = 3 daría potencia 0.91 con el efecto de D; con el límite inferior al 80 %
+    # (0.15 − 1.28·0.05) la potencia es ≈ 0.53 ⇒ falta de potencia, no «no replicada».
+    assert class5_substate({**base, "strength_D": 0.15}) == "insufficient_power"

@@ -1402,14 +1402,15 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
 ALT_ALPHA = 0.05
 POWER_MIN = 0.80          # TEORIA §9 / N46: por debajo, la clase 5 es «insufficient_power»
 POWER_Z_ALPHA = 1.6448536  # prueba unilateral a 0.05
+POWER_Z_SHRINK = 1.2815516  # IT9-10: z₀.₉₀, límite inferior unilateral al 80 % del efecto en D
 
 
 def class5_substate(r) -> str:
     """TEORIA §9: subestado de una fila de la clase 5 ('' en las demás). Orden (el primero que se
     cumple): artifact_suspected (eje A = artefacto); not_evaluable (sin p finito o sin datos para
     calcular la potencia); invalid_test (series: Ljung–Box de residuos p < 0.01, la prueba no es
-    válida); insufficient_power (potencia < 0.80 para el efecto estandarizado visto en D con el
-    error estándar de C); not_replicated (potencia suficiente y aun así no se replica). Nunca se
+    válida); insufficient_power (potencia < 0.80 para el límite inferior al 80 % del efecto
+    estandarizado visto en D, con el error estándar de C; IT9-10); not_replicated (potencia suficiente y aun así no se replica). Nunca se
     afirma «no replicada» sin haber podido calcular la potencia."""
     if pd.isna(r.get("clase")) or int(r["clase"]) != 5:
         return ""
@@ -1424,7 +1425,12 @@ def class5_substate(r) -> str:
     sD, se = r.get("strength_D", np.nan), r.get("_se_std", np.nan)
     if not (pd.notna(sD) and pd.notna(se) and float(se) > 0):
         return "not_evaluable"
-    power = float(stats.norm.cdf(abs(float(sD)) / float(se) - POWER_Z_ALPHA))
+    # IT9-10: efecto conservador. |β_D| sale de una arista elegida por ser fuerte en D (maldición
+    # del ganador); se usa su límite inferior unilateral al 80 % (|β_D| − z₀.₉₀·se, con
+    # se_D ≈ se_C porque D y C son mitades iguales con el mismo diseño). Así «not_replicated»
+    # exige potencia suficiente aun con el efecto pesimista.
+    eff = max(0.0, abs(float(sD)) - POWER_Z_SHRINK * float(se))
+    power = float(stats.norm.cdf(eff / float(se) - POWER_Z_ALPHA))
     return "insufficient_power" if power < POWER_MIN else "not_replicated"
 # §8.5-1: un aviso o una falla en estos supuestos amenaza la dependencia misma (tamaño de la
 # prueba del eje A o dependencia falsa), no solo la dirección ⇒ la fila baja a la clase 4.
