@@ -716,3 +716,7 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - No cumple el criterio: HH2 erróneas 21, con piso ≤ 13, y recall de HH1 6, con piso ≥ 12.
   - El siguiente paso es el experimento 7, con semillas nuevas (ver `informe_10.md`).
 - **IT10-4 (infraestructura).** `CAUSAL_BENCH_SEED_OFFSET` (0 por defecto): `level_h.sd(s)` desplaza juntas las semillas de los datos y del pipeline en el banco H/H2, para evaluar en semillas nuevas. Con 0, HH1/HH2 dan resultados idénticos a `it10-2`.
+- **IT10-3c (experimento 7, NO integrado; rama `exp-it10-3c`).** `cpdag` se retira solo si el PC robusto la contradice; la guardia de LiNGAM se mantiene.
+  - Semillas nuevas: precisión de clase 1 0.872 → 0.895.
+  - No pasa: HH1 queda con 8 invertidas y 7 correctas. La guardia de LiNGAM deja sin base a las correctas heterocedásticas.
+  - **Hallazgo:** con semillas nuevas (offset 100), wip-10 da H10′ = 0.872 (34/39), FAIL. Las 5 falsas son pares con confusor latente (H4, HN2_scm30). Queda pendiente la decisión de Luis sobre evaluar H10′ también con semillas nuevas.
