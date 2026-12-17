@@ -1040,8 +1040,12 @@ def test_plan_k2(monkeypatch, tmp_path):
     assert per["rv"] == pytest.approx(sp.rv)
     paths = r.write_outputs(tmp_path)
     doc = json.loads(paths["plan.json"].read_text(encoding="utf-8"))
-    assert doc["schema"] == "plan-1.0" and len(doc["hipotesis"]) == int(h.clase.isin([1, 2, 3]).sum())
-    assert (h[h.clase.isin([4, 5])].plan_medicion == "").all()
+    assert doc["schema"] == "plan-1.0" and len(doc["hipotesis"]) == int(h.clase.isin([1, 2, 3, 4]).sum())
+    assert (h[h.clase == 5].plan_medicion == "").all()
+    # 8b: la clase 4 lleva plan «sin dirección», con entorno para las dos series
+    c4 = h[h.clase == 4]
+    assert c4.plan_medicion.str.contains("Sin dirección").all()
+    assert (c4.plan_medicion.str.count(r"\(4\) Entorno") == 2).all()
 
 
 def test_plan_factor_dates(monkeypatch, tmp_path):

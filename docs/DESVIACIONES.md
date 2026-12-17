@@ -569,7 +569,7 @@ Especificación: `work/theory/REDISENO_PIPELINE.md` §1.2–1.3, §3, §4.4–4.
     tabular F3 es `no evaluada`.
   - **Desviación:** el mapa se calcula sobre la muestra completa transformada (D ∪ C), no solo
     sobre D. Es descriptivo: no entra en ninguna prueba ni en la clase.
-- **R67 (E7, `causal_pipeline/plan.py`).** Columna `plan_medicion` (clases 1–3) y `plan.json`
+- **R67 (E7, `causal_pipeline/plan.py`).** Columna `plan_medicion` (clases 1–3; desde 8b también la 4, ver «Guardia de factores (8b)») y `plan.json`
   (esquema `plan-1.0`, escrito por la CLI junto a `hypotheses.csv`). Puntos implementados:
   (1) perfil del confusor con RV y comparación con la covariable de referencia (nueva
   columna `k_bench`: cuántas veces más fuerte que la referencia tendría que ser el confusor
@@ -675,3 +675,9 @@ Especificación: `work/theory/REDISENO_PIPELINE.md` §1.2–1.3, §3, §4.4–4.
 ## 4. Resultados del banco que no cumplen (no se bajó ningún umbral)
 
 Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/coder_01.md`.
+
+## Guardia de factores (8b)
+
+- **IT8b-11 (`factors.FactorModel.proxy_residual_corr`, `hypotheses.one_sided_p`).** Si el rezago es 0 y s y t cargan en un factor usado, el diseño con factores prueba σ·ρ ≤ max(0, σ·r₀). r₀ es la correlación parcial analítica de (s, t) dado F, bajo Σ = ΛΛᵀ + Ψ en las innovaciones (ejes principales por factor), con los mismos pesos y exclusiones que F(t). Motivo: sin t ni sus descendientes contemporáneos, F(t) es un proxy ruidoso y deja confusión residual. Esto llevó H10′ de 0.60 a 0.83. Con rezago ≥ 1 no se aplica (r₀ = 0).
+- **IT8b-12 (`hypotheses._axes`).** `descartada[factores]` exige que rechacen los dos diseños. Si solo rechaza el diseño con factores, el eje C queda en `no_distinguible[solo_con_factores]` (clase 3). Con esto H10′ llega a 0.909 (20/22).
+- **IT8b-13 (`plan.row_plan`, caso HF3).** La clase 4 lleva plan de medición marcado «sin dirección», con el entorno pedido para las dos series. HF3 cuenta el par latente con cualquier rezago, en la clase 3 o 4, con plan RV + entorno. El motivo es que la espuria no tiene un rezago verdadero (L es AR). Si el par no es candidato, la semilla falla. La métrica se renombró a `seeds_class34_plan_rv_entorno`. Lo aprobó Luis el 2026-12-16.

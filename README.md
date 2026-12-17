@@ -236,7 +236,7 @@ Qué más entrega para leer las clases:
   `supuestos`. La primera lista los nombres de todos los supuestos que la fila usa; la segunda,
   los tokens cuyo diagnóstico da `aviso(...)` o `falla(...)` y las advertencias de hub observado.
   Vacías en la clase 5.
-- `plan_medicion` y `plan.json` («qué medir después»): perfil del confusor que anularía la
+- `plan_medicion` y `plan.json` («qué medir después»; clases 1–4, la 4 marcada «sin dirección»): perfil del confusor que anularía la
   relación (RV y cuántas veces más fuerte que la covariable observada más fuerte), huella del
   factor (series cargadas, fechas de los choques grandes, dominio más correlacionado), cuántas
   observaciones haría falta en un régimen con otra volatilidad de s, y qué daría un panel.

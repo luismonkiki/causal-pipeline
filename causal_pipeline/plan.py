@@ -139,14 +139,22 @@ def n_regime(beta: float, se: float, n: int, rho_v: float = RHO_V) -> float:
 
 
 def row_plan(r: dict, ctx: dict) -> tuple[str, list[dict]]:
-    """Plan de medición de una hipótesis (clases 1–3; vacío en 4 y 5)."""
+    """Plan de medición de una hipótesis (clases 1–4; vacío en 5).
+
+    8b: la clase 4 (asociación replicada sin dirección) también lleva plan, marcado «sin
+    dirección»: el perfil del confusor no depende de la dirección y el entorno se pide para las
+    dos series (cualquiera de ellas puede ser la fuente)."""
     cls = int(r["clase"])
-    if cls not in (1, 2, 3):
+    if cls not in (1, 2, 3, 4):
         return "", []
     mode = ctx["mode"]
     s, t = r["source"], r["target"]
     acts: list[dict] = []
     txt: list[str] = []
+    if cls == 4:
+        acts.append({"punto": 0, "tipo": "sin_direccion"})
+        txt.append(f"(0) Sin dirección: {s} — {t} es una asociación replicada cuya dirección no "
+                   "está identificada; el plan sirve para cualquiera de los dos sentidos.")
     # 1. perfil del confusor
     rv, kb, bv = r.get("rv"), r.get("k_bench"), r.get("bench_var", "ninguna")
     if pd.notna(rv):
@@ -181,21 +189,22 @@ def row_plan(r: dict, ctx: dict) -> tuple[str, list[dict]]:
         txt.append(f"(3) Busque una serie medida que correlacione con {fp['factor']}"
                    + (f" (empiece por el dominio {fp['dominio_principal']})" if fp["dominio_principal"]
                       else "") + " y vuelva a correr el ajuste.")
-    # 4. entorno
+    # 4. entorno (en la clase 4, para las dos series)
     nr = n_regime(r.get("_beta_std", np.nan), r.get("_se_std", np.nan), r.get("_n_design", 0))
-    brk = (ctx.get("breaks") or {}).get(s) or {}
-    cand = [brk["fecha"]] if brk.get("quiebre") and brk.get("fecha") else []
     unit = ctx.get("unit", "observaciones")
-    acts.append({"punto": 4, "tipo": "entorno", "rho_v": RHO_V,
-                 "n_r": (float(nr) if np.isfinite(nr) else None), "unidad": unit,
-                 "candidatos": cand})
     nr_s = f"≈ {int(nr)} {unit}" if np.isfinite(nr) else "un número no calculable de observaciones"
-    cand_s = (f"quiebre de varianza en {s} hacia {cand[0]}" if cand else
-              f"ningún quiebre detectado en {s}" if mode == "timeseries" else
-              "en tabular no hay regímenes temporales")
-    txt.append(f"(4) Entorno que la resolvería: necesita {nr_s} en un régimen donde la varianza de "
-               f"{s} cambie ≥ {RHO_V:g}× (sin que cambie el mecanismo de {t}); candidatos en sus "
-               f"datos: {cand_s}.")
+    for src, dst in ([(s, t), (t, s)] if cls == 4 else [(s, t)]):
+        brk = (ctx.get("breaks") or {}).get(src) or {}
+        cand = [brk["fecha"]] if brk.get("quiebre") and brk.get("fecha") else []
+        acts.append({"punto": 4, "tipo": "entorno", "serie": src, "rho_v": RHO_V,
+                     "n_r": (float(nr) if np.isfinite(nr) else None), "unidad": unit,
+                     "candidatos": cand})
+        cand_s = (f"quiebre de varianza en {src} hacia {cand[0]}" if cand else
+                  f"ningún quiebre detectado en {src}" if mode == "timeseries" else
+                  "en tabular no hay regímenes temporales")
+        txt.append(f"(4) Entorno que la resolvería: necesita {nr_s} en un régimen donde la varianza "
+                   f"de {src} cambie ≥ {RHO_V:g}× (sin que cambie el mecanismo de {dst}); candidatos "
+                   f"en sus datos: {cand_s}.")
     # 5. anclas (solo texto, si el prior declara un tier 0)
     tier0 = [v for v in ctx.get("tier0", []) if v not in (s, t)]
     if tier0:
