@@ -76,3 +76,16 @@ def test_axis_C_requires_both_designs():
     H = _axes(H, 0.05, SimpleNamespace(available=True))
     assert H.eje_C[0] == "descartada[factores]" and H.clase[0] == 1
     assert H.eje_C[1] == "no_distinguible[solo_con_factores]" and H.clase[1] == 3
+
+
+def test_class5_substate_rules():
+    """TEORIA §9: subestados de la clase 5; nunca «not_replicated» sin potencia calculable."""
+    from causal_pipeline.hypotheses import class5_substate
+    base = dict(clase=5, eje_A="no_replicada", dep_p_A=0.4, _lb_p=0.5, strength_D=0.3, _se_std=0.05)
+    assert class5_substate({**base, "clase": 3}) == ""
+    assert class5_substate({**base, "eje_A": "artefacto[determinista]"}) == "artifact_suspected"
+    assert class5_substate({**base, "dep_p_A": float("nan")}) == "not_evaluable"
+    assert class5_substate({**base, "_lb_p": 0.001}) == "invalid_test"
+    assert class5_substate({**base, "strength_D": float("nan")}) == "not_evaluable"
+    assert class5_substate(base) == "not_replicated"            # 0.3/0.05 = 6 ⇒ potencia ≈ 1
+    assert class5_substate({**base, "strength_D": 0.05}) == "insufficient_power"

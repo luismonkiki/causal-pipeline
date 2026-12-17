@@ -199,7 +199,7 @@ fila (columna `supuestos`) es falso, la afirmación cae.
 
 | Clase | Cuándo sale | Qué le permite decir | Qué NO le permite decir |
 |---|---|---|---|
-| **1. Causal bajo un supuesto nombrado** | La dependencia se replica en datos nuevos, hay una base para la dirección (rezago, no gaussianidad, v-estructura o conocimiento previo) **y** una prueba positiva descarta la confusión. En esta versión la única prueba disponible es el ajuste por factores pervasivos (F1) | «*Si* el confusor es un factor estático que mueve a muchas series (≥ 4) y los factores lo capturan, *entonces* s causa t con este efecto» | Que el supuesto se cumpla. El pipeline solo lo comprueba en parte: no verifica cuántas series carga el confusor ni que actúe sin rezagos. Con un confusor que carga en pocas series, con cargas rezagadas o con una cadena de series observadas que la guardia no detecta, una relación espuria **puede** quedar en la clase 1. Tampoco garantiza el rezago exacto si los datos están agregados en el tiempo |
+| **1. Causal bajo un supuesto nombrado** | La dependencia se replica en datos nuevos, hay una base para la dirección (rezago, no gaussianidad, v-estructura o conocimiento previo) **y** no se detecta confusor bajo los supuestos y diagnósticos declarados (no significa que todos los confusores posibles se hayan descartado). En esta versión la única prueba disponible es el ajuste por factores pervasivos (F1) | «*Si* el confusor es un factor estático que mueve a muchas series (≥ 4) y los factores lo capturan, *entonces* s causa t con este efecto» | Que el supuesto se cumpla. El pipeline solo lo comprueba en parte: no verifica cuántas series carga el confusor ni que actúe sin rezagos. Con un confusor que carga en pocas series, con cargas rezagadas o con una cadena de series observadas que la guardia no detecta, una relación espuria **puede** quedar en la clase 1. Tampoco garantiza el rezago exacto si los datos están agregados en el tiempo |
 | **2. Factor común descubierto** | La dependencia se replica sin factores y desaparece al ajustar por ellos | «s y t comparten una causa común no medida; esa causa también mueve a {series}; sus choques grandes fueron en {fechas}» (ver `factores_comunes.csv`) | Qué es el factor (eso lo interpreta usted). Tampoco descarta del todo otras explicaciones: una no linealidad, un hub observado no detectado o una selección de la muestra pueden imitar la señal (la fila las lista en `alternativas`) |
 | **3. Candidata, no distinguible de confusión** | La dependencia dirigida se replica, pero ninguna prueba disponible descarta un confusor | «Hay dependencia dirigida replicada; un confusor que explique ≥ RV de la varianza residual de s y de t la anularía; para resolverla, mida {plan}» | Nada causal. Es la clase esperable para la mayoría de las relaciones reales cuando no hay muchas series afectadas por el mismo confusor |
 | **4. Asociación sin dirección** | La dependencia se replica pero no hay base para la dirección | «s y t dependen una vez descontados los controles» | Dirección ni causa. El orden `source`/`target` de estas filas es arbitrario |
@@ -232,7 +232,8 @@ Qué más entrega para leer las clases:
   comprobable: no linealidad (RESET o HSIC entre s y el residuo de t) y cambio del mecanismo de t
   (CUSUM-κ). Si alguna avisa, `eje_C` queda como `indicada[factores;alternativa=...]`, la fila cae
   a la clase 3 o 4 y el texto dice «causa común no medida o {alternativa}».
-- `supuestos_requeridos` y `diagnosticos_fallidos` (por fila, esquema `hyp-2.1`): salen de
+- `subestado_clase5` (esquema `hyp-2.2`): en la clase 5, `artifact_suspected`, `not_evaluable`, `invalid_test` (residuos no blancos), `insufficient_power` (potencia < 0.80 para el efecto visto en D) o `not_replicated` (potencia suficiente y no se replica). La falta de potencia no se lee como inexistencia de la relación.
+- `supuestos_requeridos` y `diagnosticos_fallidos` (por fila, desde `hyp-2.1`): salen de
   `supuestos`. La primera lista los nombres de todos los supuestos que la fila usa; la segunda,
   los tokens cuyo diagnóstico da `aviso(...)` o `falla(...)` y las advertencias de hub observado.
   Vacías en la clase 5.
@@ -244,7 +245,7 @@ Qué más entrega para leer las clases:
 Cifras medidas en el banco H2 (5 semillas, `causal-pipeline bench --level H2`):
 {H2_CIFRAS}
 
-### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.1`)
+### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.2`)
 
 Para buscar relaciones no estudiadas sin marco teórico, `generate_hypotheses` produce
 **hipótesis** con un mapa de identificación: tres ejes independientes y una clase derivada

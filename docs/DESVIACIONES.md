@@ -681,3 +681,12 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
 - **IT8b-11 (`factors.FactorModel.proxy_residual_corr`, `hypotheses.one_sided_p`).** Si el rezago es 0 y s y t cargan en un factor usado, el diseño con factores prueba σ·ρ ≤ max(0, σ·r₀). r₀ es la correlación parcial analítica de (s, t) dado F, bajo Σ = ΛΛᵀ + Ψ en las innovaciones (ejes principales por factor), con los mismos pesos y exclusiones que F(t). Motivo: sin t ni sus descendientes contemporáneos, F(t) es un proxy ruidoso y deja confusión residual. Esto llevó H10′ de 0.60 a 0.83. Con rezago ≥ 1 no se aplica (r₀ = 0).
 - **IT8b-12 (`hypotheses._axes`).** `descartada[factores]` exige que rechacen los dos diseños. Si solo rechaza el diseño con factores, el eje C queda en `no_distinguible[solo_con_factores]` (clase 3). Con esto H10′ llega a 0.909 (20/22).
 - **IT8b-13 (`plan.row_plan`, caso HF3).** La clase 4 lleva plan de medición marcado «sin dirección», con el entorno pedido para las dos series. HF3 cuenta el par latente con cualquier rezago, en la clase 3 o 4, con plan RV + entorno. El motivo es que la espuria no tiene un rezago verdadero (L es AR). Si el par no es candidato, la semilla falla. La métrica se renombró a `seeds_class34_plan_rv_entorno`. Lo aprobó Luis el 2026-12-16.
+
+## Iteración 9 (Fase 0 de TEORIA.md)
+
+- **IT9-0.** El banco H2 corre en paralelo las fuentes H de H10′, HF3 y los pares de HN2. Por defecto usa 3/4 de los núcleos lógicos (`CAUSAL_H2_WORKERS`). Las aristas se juntan en el orden fijo de `H_SOURCES`.
+- **IT9-1 (N01).** H10′ reporta el intervalo de Wilson del 95% en filas INFO. El piso sigue evaluándose sobre la estimación puntual. Falta el bootstrap agrupado por réplica: los registros no guardan la semilla.
+- **IT9-2 (N06).** `report.md` incluye la matriz verdad × clase de todas las aristas de H10′. También se escribe en `confusion_classes.csv`.
+- **IT9-3 (TEORIA §9, `hyp-2.2`).**
+  - El texto de la clase 1 dice «confusión no detectada bajo los supuestos declarados». El valor de `eje_C` no cambia: sigue siendo `descartada[...]`.
+  - Columna nueva `subestado_clase5`. La potencia se calcula como Φ(|β_D|/se_C − z₀.₀₅), con β_D = `strength_D` (el efecto estandarizado en D) y se_C el error estándar del diseño final en C. El piso de potencia es 0.80.

@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.1"  # IT8b-4: + supuestos_requeridos, diagnosticos_fallidos
+HYP_SCHEMA_VERSION = "hyp-2.2"  # IT9-3: + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
 CLASS_LABELS = {1: "causal_bajo_supuesto", 2: "factor_comun", 3: "candidata_no_distinguible",
@@ -57,7 +57,7 @@ HYP_COLUMNS = [
     "confirm_sign_agree", "effect_confirm", "effect_ci_low", "effect_ci_high", "placebo_shift_p",
     "placebo_lead_p", "placebo_lead_fail", "invariance_status", "invariance_p",
     "env_informative_p", "icp_parent", "novelty", "llm_prior", "hypothesis_text", "supuestos",
-    "supuestos_requeridos", "diagnosticos_fallidos", "plan_medicion",
+    "supuestos_requeridos", "diagnosticos_fallidos", "subestado_clase5", "plan_medicion",
 ]
 # Topes (R43): el nivel no puede superar el valor indicado
 CAPS = {"deterministic": 0, "prior_violation": 0, "bidireccional_pag": 1, "no_invariante": 2,
@@ -1223,8 +1223,12 @@ def _text(r, mode: str) -> str:
     if C in SUPUESTO_C:
         sup.append(SUPUESTO_C[C])
     cls = int(r["clase"]) if pd.notna(r.get("clase")) else 5
+    # TEORIA §9: «descartada» se lee como «no detectada bajo los supuestos declarados», nunca
+    # como confusión descartada en sentido absoluto.
+    C_txt = (C.replace("descartada[", "no detectada bajo los supuestos declarados [", 1)
+             if C.startswith("descartada") else C)
     body = (f" Clase {cls} ({CLASS_LABELS[cls]}): dependencia {A} ({q_s}); dirección {B}; "
-            f"confusión {C}.")
+            f"confusión {C_txt}.")
     if cls == 1:
         body += f" Si se cumple: {'; '.join(sup)}."
     elif cls == 2:
@@ -1396,6 +1400,32 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
 
 
 ALT_ALPHA = 0.05
+POWER_MIN = 0.80          # TEORIA §9 / N46: por debajo, la clase 5 es «insufficient_power»
+POWER_Z_ALPHA = 1.6448536  # prueba unilateral a 0.05
+
+
+def class5_substate(r) -> str:
+    """TEORIA §9: subestado de una fila de la clase 5 ('' en las demás). Orden (el primero que se
+    cumple): artifact_suspected (eje A = artefacto); not_evaluable (sin p finito o sin datos para
+    calcular la potencia); invalid_test (series: Ljung–Box de residuos p < 0.01, la prueba no es
+    válida); insufficient_power (potencia < 0.80 para el efecto estandarizado visto en D con el
+    error estándar de C); not_replicated (potencia suficiente y aun así no se replica). Nunca se
+    afirma «no replicada» sin haber podido calcular la potencia."""
+    if pd.isna(r.get("clase")) or int(r["clase"]) != 5:
+        return ""
+    if str(r.get("eje_A", "")).startswith("artefacto"):
+        return "artifact_suspected"
+    p = r.get("dep_p_A", r.get("dep_p", np.nan))
+    if not (pd.notna(p) and np.isfinite(float(p))):
+        return "not_evaluable"
+    lb = r.get("_lb_p", np.nan)
+    if pd.notna(lb) and float(lb) < 0.01:
+        return "invalid_test"
+    sD, se = r.get("strength_D", np.nan), r.get("_se_std", np.nan)
+    if not (pd.notna(sD) and pd.notna(se) and float(se) > 0):
+        return "not_evaluable"
+    power = float(stats.norm.cdf(abs(float(sD)) / float(se) - POWER_Z_ALPHA))
+    return "insufficient_power" if power < POWER_MIN else "not_replicated"
 # §8.5-1: un aviso o una falla en estos supuestos amenaza la dependencia misma (tamaño de la
 # prueba del eje A o dependencia falsa), no solo la dirección ⇒ la fila baja a la clase 4.
 GATE_TO_4 = ("ruido_blanco", "estacionariedad", "sin_seleccion")
@@ -1495,6 +1525,7 @@ def _finalize(H: pd.DataFrame, q_level: float, mode: str, res, fm=None,
     split = [_plan.split_assumptions(s) for s in H["supuestos"]]
     H["supuestos_requeridos"] = [a for a, _ in split]
     H["diagnosticos_fallidos"] = [b for _, b in split]
+    H["subestado_clase5"] = [class5_substate(r) for r in recs]
     txts = []
     for r in recs:
         t_, a_ = _plan.row_plan(r, ctx)
