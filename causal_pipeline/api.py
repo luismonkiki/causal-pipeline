@@ -56,7 +56,9 @@ class Budget:
     varlingam_param_ratio: float = 0.3
     n_bootstrap_large: int = 20
     preselect_max_parents: int = 10
-    time_limit_s: float | None = 600
+    # IT9-9: sin tope de tiempo por defecto. Con un tope, las réplicas se recortan según el
+    # tiempo de reloj y el resultado dependería de la máquina; solo si el usuario lo pide.
+    time_limit_s: float | None = None
     max_vars_discrete_permutation: int = 10  # extensión: BOSS/GRaSP con BDeu solo si p ≤ este valor
 
 

@@ -261,3 +261,11 @@ def test_score_matrix_shape():
     r = discover(var2_data(), mode="timeseries", algorithms=["pcmciplus"], n_bootstrap=0, tau_max=2)
     assert r.score_matrix("adjacency").shape == (4, 4, 3)
     assert r.score_matrix("directed").shape == (4, 4, 3)
+
+
+def test_default_budget_has_no_time_limit_it99():
+    """IT9-9: por defecto el resultado no depende del tiempo de reloj (determinismo)."""
+    from causal_pipeline.api import Budget
+    from causal_pipeline.benchmarks import level_h
+    assert Budget().time_limit_s is None
+    assert level_h.bench_budget(max_lag_param_ratio=0.5).time_limit_s is None
