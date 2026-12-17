@@ -232,7 +232,14 @@ Qué más entrega para leer las clases:
   comprobable: no linealidad (RESET o HSIC entre s y el residuo de t) y cambio del mecanismo de t
   (CUSUM-κ). Si alguna avisa, `eje_C` queda como `indicada[factores;alternativa=...]`, la fila cae
   a la clase 3 o 4 y el texto dice «causa común no medida o {alternativa}».
-- `subestado_clase5` (esquema `hyp-2.2`): en la clase 5, `artifact_suspected`, `not_evaluable`, `invalid_test` (residuos no blancos), `insufficient_power` (potencia < 0.80 para el efecto visto en D) o `not_replicated` (potencia suficiente y no se replica). La falta de potencia no se lee como inexistencia de la relación.
+- `subestado_clase5` (esquema `hyp-2.3`): en la clase 5 toma uno de estos valores:
+  - `artifact_suspected`;
+  - `not_evaluable`;
+  - `invalid_test` (residuos no blancos);
+  - `unstable_mechanism` (la dependencia condicional cambia entre entornos o épocas; no afirma que la relación exista);
+  - `designs_disagree` (replica con el ajuste por los padres del destino, pero no con la intersección-unión; es ambigua entre un efecto directo enmascarado y una dependencia inducida por un colisionador o un latente);
+  - `insufficient_power` (potencia < 0.80 con el límite inferior al 80% del efecto visto en D);
+  - `not_replicated` (potencia suficiente y no se replica). La falta de potencia no se lee como inexistencia de la relación.
 - `supuestos_requeridos` y `diagnosticos_fallidos` (por fila, desde `hyp-2.1`): salen de
   `supuestos`. La primera lista los nombres de todos los supuestos que la fila usa; la segunda,
   los tokens cuyo diagnóstico da `aviso(...)` o `falla(...)` y las advertencias de hub observado.
@@ -245,7 +252,7 @@ Qué más entrega para leer las clases:
 Cifras medidas en el banco H2 (5 semillas, `causal-pipeline bench --level H2`):
 {H2_CIFRAS}
 
-### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.2`)
+### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.3`)
 
 Para buscar relaciones no estudiadas sin marco teórico, `generate_hypotheses` produce
 **hipótesis** con un mapa de identificación: tres ejes independientes y una clase derivada

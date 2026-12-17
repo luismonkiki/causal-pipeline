@@ -1247,3 +1247,17 @@ def test_class4_text_has_no_arrow():
              flags="clase1_bloqueada[estacionariedad]", rv=float("nan"))
     txt = hyp._text(r, "timeseries")
     assert "→" not in txt.split(":")[0] and "estacionariedad" in txt
+
+
+def test_iu_disagree_flag_it101():
+    """IT10-1: _iu_disagree marca las filas que la IU no replica pero el diseño 1 solo sí; no
+    cambia eje A ni clase."""
+    import numpy as np
+    import pandas as pd
+    from causal_pipeline.hypotheses import _axes
+    H = pd.DataFrame({"flags": ["", "", ""], "dep_p": [1e-6, 0.9, 0.9], "_p_d1": [1e-6, 1e-6, 0.9],
+                      "direction_basis": ["lingam", "lingam", "lingam"]})
+    out = _axes(H.copy(), 0.05, None)
+    assert list(out["_iu_disagree"]) == [False, True, False]
+    assert list(out["eje_A"]) == ["replicada", "no_replicada", "no_replicada"]
+    assert np.isfinite(out["dep_q"]).all()

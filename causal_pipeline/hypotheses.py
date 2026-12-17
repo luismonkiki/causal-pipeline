@@ -42,7 +42,8 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.2"  # IT9-3: + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
+HYP_SCHEMA_VERSION = "hyp-2.3"  # IT10-1: subestados unstable_mechanism y designs_disagree
+# hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
 CLASS_LABELS = {1: "causal_bajo_supuesto", 2: "factor_comun", 3: "candidata_no_distinguible",
@@ -991,16 +992,22 @@ def _dep_p(Xc: np.ndarray, Xd: np.ndarray, designs: list[EdgeDesign], r0: float 
 
     ``r0`` (8b, guardia de factores): correlación parcial que deja bajo la nula el error de
     medida del puntaje de factor. La nula pasa a ser σ·ρ ≤ max(0, σ·r0)."""
+    return float(max(_dep_p_designs(Xc, Xd, designs, r0)))
+
+
+def _dep_p_designs(Xc: np.ndarray, Xd: np.ndarray, designs: list[EdgeDesign],
+                   r0: float = 0.0) -> list[float]:
+    """p unilateral de cada diseño de la intersección-unión (IT10-1); [nan] si falta muestra."""
     y, x, Z, _ = designs[0].build(Xd)
     sigma = np.sign(_std_coef(y, x, Z)) if len(y) > Z.shape[1] + 3 else np.nan
     ps = []
     for d in designs:
         y, x, Z, _ = d.build(Xc)
         if len(y) < MIN_OBS_PER_PARAM * (Z.shape[1] + 2):
-            return float("nan")
+            return [float("nan")]
         r_, _, dof = parcorr_test(y, x, Z)
         ps.append(one_sided_p(r_, dof, sigma, r0))
-    return float(max(ps))
+    return ps
 
 
 def _spec_name(v: int, lag: int, names: list[str], k_factors: int = 0) -> str:
@@ -1018,8 +1025,10 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
                  parents: dict[int, set[Spec]], mode: str, tau_max: int) -> dict:
     """Entradas de los ejes A y C y de la sensibilidad (R54) para una arista."""
     designs = iu_designs(s, t, lag, parents, mode, tau_max)
-    out = {"dep_p": _dep_p(Xc, Xd, designs), "dep_p_factores": np.nan, "effect_factores": np.nan,
-           "_fac_ok": False}
+    ps = _dep_p_designs(Xc, Xd, designs)
+    # IT10-1: p del diseño 1 solo, para el subestado «designs_disagree» de la clase 5 (informativo)
+    out = {"dep_p": float(max(ps)), "dep_p_factores": np.nan, "effect_factores": np.nan,
+           "_fac_ok": False, "_p_d1": float(ps[0]), "_p_d1_factores": np.nan}
     final, Xf = designs[0], Xc
     if fm is not None and fm.available:
         # F(t) sin t ni sus hijos contemporáneos en D (no condicionar en el objetivo ni en sus
@@ -1035,14 +1044,15 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
         # correlación parcial r0 ≠ 0 bajo la nula (confusión residual por error de medida).
         r0 = fm.proxy_residual_corr(s, t, excl0) if lag == 0 else 0.0
         out["_r0_factor"] = r0
-        out["dep_p_factores"] = _dep_p(Xc_a, Xd_a, dsf, r0)
+        psf = _dep_p_designs(Xc_a, Xd_a, dsf, r0)
+        out["dep_p_factores"], out["_p_d1_factores"] = float(max(psf)), float(psf[0])
         # 8b (positividad, REDISENO_SECCION8 §8.3.8): si F(t) y el resto de Z reproducen a s
         # (R² ≥ POSITIVITY_R2, p. ej. cuando la exclusión de t y sus descendientes deja F(t) casi
         # igual a s), el diseño con factores no informa: su p sería ruido numérico.
         r2 = max(_r2_x_on_z(*d.build(Xc_a)[1:3]) for d in dsf)
         out["_r2_sZF"] = r2
         if np.isfinite(r2) and r2 >= POSITIVITY_R2:
-            out["dep_p_factores"] = np.nan
+            out["dep_p_factores"] = out["_p_d1_factores"] = np.nan
             out["_fac_positivity"] = True
         if np.isfinite(out["dep_p_factores"]):
             out["_fac_ok"] = True
@@ -1361,6 +1371,17 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
         pA = p_sin
     A, q = axis_A(pA, artefact, q_level)
     H["eje_A"], H["dep_q"], H["dep_p_A"] = A, q, pA
+    # IT10-1 (informativo, no cambia ejes ni clases): ¿replicaría con solo el diseño 1 de la
+    # intersección-unión, con el mismo BY? Si sí y la IU no, los diseños discrepan.
+    if "_p_d1" in H:
+        p1 = H["_p_d1"].to_numpy(dtype=float)
+        if fac:
+            p1c = np.where(ok, H["_p_d1_factores"].to_numpy(dtype=float), np.nan)
+            pA1 = axis_A_two_designs(p1, p1c)
+        else:
+            pA1 = p1
+        A1, _ = axis_A(pA1, artefact, q_level)
+        H["_iu_disagree"] = [a == "no_replicada" and a1 == "replicada" for a, a1 in zip(A, A1)]
     H["eje_B"] = [axis_B(b) for b in H["direction_basis"]]
     C = ["no_distinguible"] * len(H)
     H["dep_q_factores"] = np.nan
@@ -1422,6 +1443,10 @@ def class5_substate(r) -> str:
     lb = r.get("_lb_p", np.nan)
     if pd.notna(lb) and float(lb) < 0.01:
         return "invalid_test"
+    if str(r.get("invariance_status", "")) == "no_invariante":
+        return "unstable_mechanism"  # IT10-1: el mecanismo cambia entre entornos o épocas
+    if bool(r.get("_iu_disagree", False)):
+        return "designs_disagree"    # IT10-1: replica con Z₁ = pa_D(t)∖{s}, no con la IU
     sD, se = r.get("strength_D", np.nan), r.get("_se_std", np.nan)
     if not (pd.notna(sD) and pd.notna(se) and float(se) > 0):
         return "not_evaluable"

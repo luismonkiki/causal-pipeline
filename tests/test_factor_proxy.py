@@ -92,3 +92,7 @@ def test_class5_substate_rules():
     # IT9-10: 0.15/0.05 = 3 daría potencia 0.91 con el efecto de D; con el límite inferior al 80 %
     # (0.15 − 1.28·0.05) la potencia es ≈ 0.53 ⇒ falta de potencia, no «no replicada».
     assert class5_substate({**base, "strength_D": 0.15}) == "insufficient_power"
+    # IT10-1: mecanismo inestable y diseños de la IU en desacuerdo (antes que la potencia)
+    assert class5_substate({**base, "invariance_status": "no_invariante"}) == "unstable_mechanism"
+    assert class5_substate({**base, "_iu_disagree": True}) == "designs_disagree"
+    assert class5_substate({**base, "_iu_disagree": True, "_lb_p": 0.001}) == "invalid_test"
