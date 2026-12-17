@@ -707,3 +707,7 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - HH2 (`hgen.nonlin_common`): confusión no lineal observada.
 
   Sus aristas van a `EDGES_INFO` y no entran en H10′; no tienen piso hasta que Luis decida. Hallazgo: casi no pasan pares nulos, pero hay muchas direcciones invertidas en las clases 1/3. En HH2 vienen de v-estructuras falsas; en HH1, de LiNGAM con ruido heterocedástico.
+- **IT10-3a (experimento 5, NO integrado).** Se probó una guardia de LiNGAM por heterocedasticidad (BP-Koenker en D; la base cae a `cpdag`/`ninguna`), que quedó en la rama `exp-it10-3a`.
+  - No cumplió el criterio fijado: las invertidas de HH1 en las clases 1/3 pasaron de 12 a 11, con piso ≤ 6.
+  - La orientación por v-estructuras con Fisher z, mal calibrado bajo heterocedasticidad, invierte las mismas aristas. El trabajo pasa a IT10-3b.
+  - Decisión de Luis: HH1 y HH2 siguen INFO hasta cerrar IT10-3a/3b; después entran a H10′.
