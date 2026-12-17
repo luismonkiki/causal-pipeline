@@ -336,6 +336,55 @@ def _collect_sources() -> tuple[list[dict], list[str]]:
     return EDGES2 + recs, bad
 
 
+def wilson(k: int, n: int, z: float = 1.959964) -> tuple[float, float]:
+    """IC de Wilson (95 % por defecto) de una proporción k/n (N01)."""
+    if n <= 0:
+        return float("nan"), float("nan")
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return float(c - h), float(c + h)
+
+
+TRUTH_CATS = ("causal_correcta", "causal_otra_direccion", "latente", "sin_relacion")
+
+
+def truth_category(E: pd.DataFrame) -> pd.Series:
+    """N06: verdad de cada arista registrada. Correcta = existe con la dirección (y el rezago)
+    correctos; otra dirección = el par está conectado en la verdad pero no así; latente = espuria
+    por un confusor plantado; sin relación = ninguna de las anteriores."""
+    cat = np.where(E["correct"].astype(bool), TRUTH_CATS[0],
+                   np.where(E["exists"].astype(bool), TRUTH_CATS[1],
+                            np.where(E["latent"].astype(bool), TRUTH_CATS[2], TRUTH_CATS[3])))
+    return pd.Series(cat, index=E.index)
+
+
+def _pooled_edges() -> pd.DataFrame:
+    """Aristas con clase de todos los casos registrados en este proceso (las de H10′)."""
+    recs = EDGES2 + [e for e in level_h.EDGES if "clase" in e and not e["case"].startswith("H10")]
+    E = pd.DataFrame(recs)
+    if E.empty:
+        return E
+    if "exists" not in E:
+        E["exists"] = E["correct"]
+    E["exists"] = E["exists"].fillna(E["correct"]).astype(bool) | E["correct"].astype(bool)
+    E["latent"] = E["latent"].fillna(False).astype(bool)
+    return E
+
+
+def confusion_table() -> pd.DataFrame:
+    """N06: matriz verdad × clase (conteos) con el recall de la clase «ideal» por fila. Ideal:
+    causal_correcta → 1 (o 3); otra dirección → 4; latente → 2; sin relación → 5."""
+    E = _pooled_edges()
+    if E.empty or "clase" not in E:
+        return pd.DataFrame()
+    E = E.assign(verdad=truth_category(E))
+    M = (pd.crosstab(E.verdad, E.clase).reindex(index=list(TRUTH_CATS), columns=[1, 2, 3, 4, 5])
+         .fillna(0).astype(int))
+    return M
+
+
 def _no_eval(metric, value, thr, comp, why) -> CaseResult:
     return CaseResult("H2", "H10p", metric, float(value), float(thr), comp, False, 1,
                       status_override="NO_EVALUABLE", notes=f"NO EVALUABLE: {why}; bloquea la aprobación")
@@ -378,6 +427,15 @@ def case_H10p(n_seeds=1):
         rows.append(_cr("H10p", "latent_spurious_frac_in_class1", float((lat.clase == 1).mean()),
                         0.10, "<=", 1, notes=f"espurias por latente registradas={len(lat)}, en clase 1="
                                               f"{int((lat.clase == 1).sum())}"))
+    k1 = int(c1.correct.sum())
+    lo, hi = wilson(k1, n1)
+    wnote = (f"N01 (informativo): {k1}/{n1}, IC de Wilson 95 % = [{lo:.3f}, {hi:.3f}]; el piso de "
+             "0.90 se evalúa sobre la estimación puntual; para afirmarlo en la población el "
+             "límite inferior debería ser ≥ 0.90. Binomial simple: no corrige la agrupación por "
+             "réplica o DGP")
+    for met, val in (("precision_class1_wilson_lo95", lo), ("precision_class1_wilson_hi95", hi)):
+        rows.append(CaseResult("H2", "H10p", met, val, float("nan"), "", False, 1, p0=False,
+                               status_override="INFO", notes=wnote))
     rows.append(CaseResult("H2", "H10p", "precision_class1_exists_only", float(c1.exists.mean()),
                            float("nan"), "", False, 1, p0=False, status_override="INFO",
                            notes=f"informativo: {int(c1.exists.sum())}/{n1} aristas de la clase 1 "

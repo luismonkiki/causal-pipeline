@@ -180,3 +180,28 @@ def test_hash_seed_independence(tmp_path):
         assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
         outs.append(r.stdout.strip())
     assert outs[0] == outs[1]
+
+
+def test_wilson_interval_n01():
+    import pytest
+    from causal_pipeline.benchmarks.level_h2 import wilson
+    lo, hi = wilson(20, 22)
+    assert abs(lo - 0.722) < 1e-3 and abs(hi - 0.975) < 1e-3
+    assert wilson(0, 0) != wilson(0, 0)  # NaN
+    lo, hi = wilson(10, 10)
+    assert hi == pytest.approx(1.0) and 0.69 < lo < 0.73
+
+
+def test_confusion_table_n06(monkeypatch):
+    from causal_pipeline.benchmarks import level_h, level_h2
+    recs = [dict(case="X", clase=1, correct=True, exists=True, latent=False),
+            dict(case="X", clase=4, correct=False, exists=True, latent=False),
+            dict(case="X", clase=2, correct=False, exists=False, latent=True),
+            dict(case="X", clase=5, correct=False, exists=False, latent=False),
+            dict(case="X", clase=1, correct=False, exists=False, latent=True)]
+    monkeypatch.setattr(level_h2, "EDGES2", recs)
+    monkeypatch.setattr(level_h, "EDGES", [])
+    M = level_h2.confusion_table()
+    assert M.loc["causal_correcta", 1] == 1 and M.loc["causal_otra_direccion", 4] == 1
+    assert M.loc["latente", 2] == 1 and M.loc["latente", 1] == 1 and M.loc["sin_relacion", 5] == 1
+    assert int(M.values.sum()) == 5

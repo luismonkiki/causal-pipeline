@@ -155,6 +155,26 @@ def write_report(df: pd.DataFrame, out_dir: Path) -> None:
                   "| Caso | Clase | Precisión | Aristas | Latentes |", "|---|---|---|---|---|"]
         for r in ct.itertuples(index=False):
             lines.append(f"| {r.case} | {r.clase} | {r.precision:.2f} | {r.n} | {int(r.latentes)} |")
+    cm = level_h2.confusion_table()
+    if "H2" in set(df.level) and not cm.empty:
+        ideal = {"causal_correcta": (1, 3), "causal_otra_direccion": (4,), "latente": (2,),
+                 "sin_relacion": (5,)}
+        lines += ["", "## Nivel H2: matriz de confusión verdad × clase (N06, informativa)", "",
+                  "Todas las aristas de H10′. Clase ideal: correcta → 1 (o 3 si no se descarta el "
+                  "confusor); otra dirección → 4; latente → 2; sin relación → 5.", "",
+                  "| Verdad | C1 | C2 | C3 | C4 | C5 | Total | En su clase ideal |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for v, row in cm.iterrows():
+            tot = int(row.sum())
+            ok = int(sum(row[c] for c in ideal[v]))
+            frac = f"{ok / tot:.2f}" if tot else "—"
+            lines.append(f"| {v} | " + " | ".join(str(int(row[c])) for c in cm.columns)
+                         + f" | {tot} | {frac} |")
+        col = cm.sum(axis=0)
+        lines.append("| **precisión de la columna** | " + " | ".join(
+            (f"{cm.loc[[k for k, cs in ideal.items() if c in cs], c].sum() / col[c]:.2f}"
+             if col[c] else "—") for c in cm.columns) + " | | |")
+        cm.to_csv(Path(out_dir) / "confusion_classes.csv", encoding="utf-8")
     lines += ["", "## Versiones", ""] + [f"- {k}: {v}" for k, v in _versions().items()]
     (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
