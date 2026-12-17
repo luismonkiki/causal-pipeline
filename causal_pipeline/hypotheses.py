@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.4"  # IT10-3a: guardia de LiNGAM por heterocedasticidad (lingam_het_p)
+HYP_SCHEMA_VERSION = "hyp-2.4"  # IT10-3b: PC robusto (GCM) y guardia de LiNGAM (lingam_het_p)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -78,7 +78,7 @@ PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
 # puesto dentro de su clase, sin cambiar la clase.
 INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posible",
               "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local",
-              "sin_solapamiento_factores", "lingam_heterocedastico")
+              "sin_solapamiento_factores", "lingam_heterocedastico", "orientacion_no_robusta")
 # Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
 ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
                   "estacionalidad_comun": "estacional"}
@@ -327,27 +327,35 @@ def koenker_bp_p(e: np.ndarray, R: np.ndarray) -> float:
     return float(stats.chi2.sf(len(e) * max(r2, 0.0), k))
 
 
-def nonlingam_orients(per_algorithm: dict, source: str, target: str) -> bool:
-    """IT10-3a: True si, entre los grafos NO LiNGAM de D que dirigen la arista (rezago 0), la
-    mayoría estricta la orienta source → target (y al menos uno lo hace)."""
-    fwd = rev = 0
-    for a, g in (per_algorithm or {}).items():
-        if any(k in str(a).lower() for k in LINGAM_ALGS):
-            continue
-        try:
-            e = g.edge(source, target, 0)
-        except ValueError:
-            continue
-        if e is None:
-            continue
-        et = e.edge_type
-        if et == "-->":
-            fwd += e.source == source
-            rev += e.source == target
-        elif et == "<--":
-            fwd += e.target == source
-            rev += e.target == target
-    return fwd >= 1 and fwd > rev
+def graph_orients(g, source: str, target: str) -> bool:
+    """IT10-3b: True si el grafo ``g`` tiene la arista dirigida source → target (rezago 0)."""
+    if g is None:
+        return False
+    try:
+        e = g.edge(source, target, 0)
+    except ValueError:
+        return False
+    if e is None:
+        return False
+    if e.edge_type == "-->":
+        return e.source == source and e.target == target
+    if e.edge_type == "<--":
+        return e.target == source and e.source == target
+    return False
+
+
+def robust_basis(basis: str, robust_orients: bool, het_p: float, alpha: float) -> tuple[str, str]:
+    """IT10-3b: base de dirección tras el PC robusto (GCM) y la guardia de LiNGAM.
+
+    ``cpdag`` se conserva solo si el PC robusto orienta igual (si no, ``ninguna`` +
+    ``orientacion_no_robusta``). ``lingam`` con BP-Koenker p < α pasa a ``cpdag`` si el PC
+    robusto orienta igual y si no a ``ninguna`` (+ ``lingam_heterocedastico``). Nunca invierte.
+    Devuelve (base, bandera o "")."""
+    if basis == "cpdag":
+        return ("cpdag", "") if robust_orients else ("ninguna", "orientacion_no_robusta")
+    if basis == "lingam" and np.isfinite(het_p) and het_p < alpha:
+        return ("cpdag" if robust_orients else "ninguna"), "lingam_heterocedastico"
+    return basis, ""
 
 
 AXIS_B = {"tiempo": "tiempo", "lingam": "no_gaussianidad", "cpdag": "v_estructura",
@@ -741,6 +749,11 @@ def generate_hypotheses(
     # D con la MISMA transformación (para el signo esperado y la etapa E2)
     Xd = _prepare_confirm(D, res, mode).to_numpy(dtype=float)
 
+    # ── IT10-3b: PC robusto (GCM) en D, una vez, solo tabular continuo ──
+    g_robust = None
+    if mode == "tabular" and not res.config.get("discrete"):
+        g_robust = _robust_pc(Xd, names, res, prior, warns)
+
     # ── E2 (R65): factores pervasivos en D ──────────────
     tau_var = max(1, tau_max)
     fm = None
@@ -893,14 +906,18 @@ def generate_hypotheses(
         # IT10-3a: el error de t debe ser independiente de sus padres (LiNGAM). BP-Koenker en D
         # sobre el diseño 1; si falla, la base cae a «cpdag» solo si los grafos no LiNGAM de D
         # orientan igual, si no a «ninguna» (nunca se invierte la flecha).
+        # IT10-3b: con el PC robusto (GCM, solo tabular) la base cpdag exige su misma orientación.
         row["lingam_het_p"] = np.nan
-        if row["direction_basis"] == "lingam" and lag == 0:
-            hp = _lingam_het_p(Xd, iu_designs(s, t, lag, parents, mode, tau_max)[0])
-            row["lingam_het_p"] = hp
-            if np.isfinite(hp) and hp < float(res.config.get("alpha", 0.05)):
-                flags.append("lingam_heterocedastico")
-                row["direction_basis"] = ("cpdag" if nonlingam_orients(res.per_algorithm, r.source,
-                                                                       r.target) else "ninguna")
+        if g_robust is not None and lag == 0 and r.edge_type == "-->" and \
+                row["direction_basis"] in ("cpdag", "lingam"):
+            if row["direction_basis"] == "lingam":
+                row["lingam_het_p"] = _lingam_het_p(Xd, iu_designs(s, t, lag, parents, mode,
+                                                                   tau_max)[0])
+            nb, fl = robust_basis(row["direction_basis"], graph_orients(g_robust, r.source, r.target),
+                                  row["lingam_het_p"], float(res.config.get("alpha", 0.05)))
+            row["direction_basis"] = nb
+            if fl:
+                flags.append(fl)
         row.update(_axis_inputs(Xc, Xd, fm, names, s, t, lag, parents, mode, tau_max))
         if row.pop("_fac_positivity", False):
             flags.append("sin_solapamiento_factores")
@@ -1122,6 +1139,21 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
         out.update(rv=np.nan, rv_a05=np.nan, bench_var="ninguna", effect_adj_k1=np.nan,
                    t_adj_k1=np.nan, robust_k1=False, k_bench=np.nan)
     return out
+
+
+def _robust_pc(Xd: np.ndarray, names: list[str], res, prior, warns: list[str]):
+    """IT10-3b: PC con ``gcm_white`` sobre D con los parámetros del PC del descubrimiento."""
+    from .discovery import algorithms as _algs
+
+    cfg = res.config
+    try:
+        ctx = _algs.AlgoContext(alpha=float(cfg.get("alpha", 0.05)), prior=prior or PriorKnowledge(),
+                                pc_max_k=cfg.get("pc_max_k"))
+        return _algs.run_pc(Xd, names, ctx, indep_test=_algs.GCM_TEST)
+    except Exception as e:  # noqa: BLE001 — sin PC robusto las bases no se tocan (se avisa)
+        warns.append(f"PC robusto (GCM) no disponible ({type(e).__name__}): las bases de dirección "
+                     "cpdag/lingam no se verificaron con un segundo test")
+        return None
 
 
 def _lingam_het_p(Xd: np.ndarray, design) -> float:

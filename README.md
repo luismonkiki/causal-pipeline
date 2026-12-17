@@ -307,11 +307,13 @@ Procedimiento:
    `no_gaussianidad`, `v_estructura`, `prior`, `ninguna`). Las aristas `---`, `o-o`, `x-x`,
    `<->` y `o->` tienen base `ninguna`: su texto es «s — t (dirección no identificada)», nunca
    usa flecha, y **el orden `source`/`target` de esas filas es arbitrario**.
-   Guardia de LiNGAM (IT10-3a): LiNGAM supone que el error de t es independiente de sus padres.
-   En D se prueba con Breusch–Pagan studentizado (Koenker) del residuo de t sobre [s, pa_D(t)∖{s}]
-   (columna `lingam_het_p`). Si p < α, la fila lleva la bandera informativa
-   `lingam_heterocedastico` y la base `lingam` se retira: queda `cpdag` solo si la mayoría de
-   los grafos no LiNGAM de D orientan igual, y si no `ninguna`. La flecha nunca se invierte.
+   PC robusto (IT10-3b, solo tabular continuo): en D se corre una vez PC con el test GCM
+   (Shah y Peters 2020; varianza empírica, calibrado con heterocedasticidad). La base `cpdag`
+   se conserva solo si el PC robusto orienta igual; si no, queda `ninguna` con la bandera
+   informativa `orientacion_no_robusta`. LiNGAM supone el error de t independiente de sus
+   padres: si Breusch–Pagan studentizado (Koenker) del residuo de t sobre [s, pa_D(t)∖{s}] da
+   p < α (columna `lingam_het_p`), la base `lingam` se retira (`lingam_heterocedastico`) y queda
+   `cpdag` si el PC robusto orienta igual o `ninguna`. La flecha nunca se invierte.
 5. **Eje C, confusión:** en esta versión solo la fuente F1. Con factores disponibles, entre las
    replicadas: si rechaza el diseño con F(t)…F(t−τ) (solo o junto con el diseño sin
    factores), `descartada[factores]`; si solo rechaza el diseño sin factores (el ajuste

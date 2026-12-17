@@ -1277,14 +1277,37 @@ def test_koenker_bp_it103a():
     assert np.isnan(hyp.koenker_bp_p(np.ones(10), np.arange(10.0)))
 
 
-def test_nonlingam_orients_it103a():
-    """IT10-3a: la base de reemplazo exige mayoría estricta de grafos no LiNGAM s → t."""
+def test_robust_basis_it103b():
+    """IT10-3b: cpdag exige la orientación del PC robusto; lingam heterocedástico cae a la
+    del PC robusto o a ninguna; nunca se invierte."""
     from causal_pipeline.graph import CausalGraph, Edge
 
-    def g(edges):
-        return CausalGraph(["a", "b"], [Edge(u, v) for u, v in edges])
-    fwd, rev, none = g([("a", "b")]), g([("b", "a")]), g([])
-    lin = g([("a", "b")])
-    assert hyp.nonlingam_orients({"pc": fwd, "ges": fwd, "boss": rev}, "a", "b")
-    assert not hyp.nonlingam_orients({"pc": fwd, "ges": rev}, "a", "b")
-    assert not hyp.nonlingam_orients({"pc": none, "directlingam": lin}, "a", "b")
+    g = CausalGraph(["a", "b"], [Edge("a", "b")])
+    assert hyp.graph_orients(g, "a", "b") and not hyp.graph_orients(g, "b", "a")
+    assert not hyp.graph_orients(CausalGraph(["a", "b"]), "a", "b")
+    assert hyp.robust_basis("cpdag", True, np.nan, 0.05) == ("cpdag", "")
+    assert hyp.robust_basis("cpdag", False, np.nan, 0.05) == ("ninguna", "orientacion_no_robusta")
+    assert hyp.robust_basis("lingam", False, 0.5, 0.05) == ("lingam", "")
+    assert hyp.robust_basis("lingam", True, 0.01, 0.05) == ("cpdag", "lingam_heterocedastico")
+    assert hyp.robust_basis("lingam", False, 0.01, 0.05) == ("ninguna", "lingam_heterocedastico")
+    assert hyp.robust_basis("tiempo", False, 0.01, 0.05) == ("tiempo", "")
+
+
+def test_gcm_white_size_it103b():
+    """IT10-3b: GCM con varianza empírica mantiene el tamaño con errores heterocedásticos
+    donde Fisher z rechaza de más (X ⟂ Y | Z con escala exp(Z))."""
+    from causallearn.utils import cit
+    from causal_pipeline.discovery import algorithms as algs
+
+    algs._register_gcm()
+    rng = np.random.default_rng(1)
+    rej_g = rej_f = 0
+    for _ in range(150):
+        z = rng.normal(size=500)
+        x = z + np.exp(0.8 * z) * rng.normal(size=500)
+        y = z + np.exp(0.8 * z) * rng.normal(size=500)
+        D = np.column_stack([x, y, z])
+        rej_g += cit.CIT(D, algs.GCM_TEST)(0, 1, [2]) < 0.05
+        rej_f += cit.CIT(D, "fisherz")(0, 1, [2]) < 0.05
+    assert rej_g / 150 <= 0.10
+    assert rej_f > rej_g
