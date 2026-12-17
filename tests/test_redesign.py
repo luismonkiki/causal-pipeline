@@ -1261,3 +1261,55 @@ def test_iu_disagree_flag_it101():
     assert list(out["_iu_disagree"]) == [False, True, False]
     assert list(out["eje_A"]) == ["replicada", "no_replicada", "no_replicada"]
     assert np.isfinite(out["dep_q"]).all()
+
+
+def test_koenker_bp_it103a():
+    """IT10-3a: BP-Koenker no rechaza de más con errores t3 homocedásticos y detecta
+    errores de escala exp(0.8·x)."""
+    rng = np.random.default_rng(0)
+    rej = 0
+    for _ in range(200):
+        x = rng.normal(size=400)
+        rej += hyp.koenker_bp_p(rng.standard_t(3, size=400), x) < 0.05
+    assert rej / 200 <= 0.10
+    x = rng.normal(size=400)
+    assert hyp.koenker_bp_p(np.exp(0.8 * x) * rng.normal(size=400), x) < 0.01
+    assert np.isnan(hyp.koenker_bp_p(np.ones(10), np.arange(10.0)))
+
+
+def test_robust_basis_it103c():
+    """IT10-3c: cpdag se retira solo si el PC robusto la contradice; lingam heterocedástico
+    cae a la del PC robusto o a ninguna; nunca se invierte."""
+    from causal_pipeline.graph import CausalGraph, Edge
+
+    g = CausalGraph(["a", "b"], [Edge("a", "b")])
+    assert hyp.graph_orients(g, "a", "b") and not hyp.graph_orients(g, "b", "a")
+    assert not hyp.graph_orients(CausalGraph(["a", "b"]), "a", "b")
+    rb = hyp.robust_basis
+    assert rb("cpdag", True, False, np.nan, 0.05) == ("cpdag", "")
+    assert rb("cpdag", False, False, np.nan, 0.05) == ("cpdag", "")  # sin dirigir: potencia
+    assert rb("cpdag", False, True, np.nan, 0.05) == ("ninguna", "orientacion_no_robusta")
+    assert rb("lingam", False, False, 0.5, 0.05) == ("lingam", "")
+    assert rb("lingam", True, False, 0.01, 0.05) == ("cpdag", "lingam_heterocedastico")
+    assert rb("lingam", False, False, 0.01, 0.05) == ("ninguna", "lingam_heterocedastico")
+    assert rb("tiempo", False, True, 0.01, 0.05) == ("tiempo", "")
+
+
+def test_gcm_white_size_it103b():
+    """IT10-3b: GCM con varianza empírica mantiene el tamaño con errores heterocedásticos
+    donde Fisher z rechaza de más (X ⟂ Y | Z con escala exp(Z))."""
+    from causallearn.utils import cit
+    from causal_pipeline.discovery import algorithms as algs
+
+    algs._register_gcm()
+    rng = np.random.default_rng(1)
+    rej_g = rej_f = 0
+    for _ in range(150):
+        z = rng.normal(size=500)
+        x = z + np.exp(0.8 * z) * rng.normal(size=500)
+        y = z + np.exp(0.8 * z) * rng.normal(size=500)
+        D = np.column_stack([x, y, z])
+        rej_g += cit.CIT(D, algs.GCM_TEST)(0, 1, [2]) < 0.05
+        rej_f += cit.CIT(D, "fisherz")(0, 1, [2]) < 0.05
+    assert rej_g / 150 <= 0.10
+    assert rej_f > rej_g

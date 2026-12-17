@@ -97,10 +97,55 @@ def _bk(ctx: AlgoContext, names):
 
 # ── Tabulares ────────────────────────────────────────────
 
-def run_pc(X: np.ndarray, names: list[str], ctx: AlgoContext) -> CausalGraph:
+GCM_TEST = "gcm_white"
+
+
+def _register_gcm() -> None:
+    """IT10-3b: registra en causal-learn el test GCM (Shah y Peters 2020) con OLS.
+
+    Residuos r_x, r_y de X e Y sobre [1, Z]; R = r_x·r_y; T = √n·mean(R)/sd(R) ~ N(0, 1).
+    La varianza de R es empírica (tipo White), así que el tamaño se sostiene con
+    heterocedasticidad (N32: 0.038 frente a 0.459 de Fisher z). Supone E[X|Z], E[Y|Z] lineales."""
+    from causallearn.utils import cit
+
+    if GCM_TEST in getattr(cit, "_custom_ci_tests", {}):
+        return
+
+    class GCMWhite(cit.CIT_Base):
+        def __init__(self, data, **kwargs):
+            super().__init__(data, **kwargs)
+            self.check_cache_method_consistent(GCM_TEST, cit.NO_SPECIFIED_PARAMETERS_MSG)
+            self.assert_input_data_is_valid()
+
+        def __call__(self, X, Y, condition_set=None):
+            Xs, Ys, cs, key = self.get_formatted_XYZ_and_cachekey(X, Y, condition_set)
+            if key in self.pvalue_cache:
+                return self.pvalue_cache[key]
+            D = self.data
+            M = np.column_stack([np.ones(len(D))] + [D[:, j] for j in cs])
+            rx = D[:, Xs[0]] - M @ np.linalg.lstsq(M, D[:, Xs[0]], rcond=None)[0]
+            ry = D[:, Ys[0]] - M @ np.linalg.lstsq(M, D[:, Ys[0]], rcond=None)[0]
+            R = rx * ry
+            sd = float(R.std(ddof=1))
+            if not np.isfinite(sd) or sd <= 0:
+                p = 1.0
+            else:
+                from scipy import stats as _st
+                p = float(2 * _st.norm.sf(abs(np.sqrt(len(R)) * float(R.mean()) / sd)))
+            self.pvalue_cache[key] = p
+            return p
+
+    cit.register_ci_test(GCM_TEST, GCMWhite)
+
+
+def run_pc(X: np.ndarray, names: list[str], ctx: AlgoContext,
+           indep_test: str | None = None) -> CausalGraph:
+    """PC (causal-learn). ``indep_test`` solo para el PC robusto de IT10-3b (``gcm_white``)."""
     from causallearn.search.ConstraintBased.PC import pc
 
-    test = "gsq" if ctx.discrete else "fisherz"
+    test = indep_test or ("gsq" if ctx.discrete else "fisherz")
+    if test == GCM_TEST:
+        _register_gcm()
     with _quiet():
         cg = pc(X, alpha=ctx.alpha, indep_test=test, stable=True, uc_rule=PC_UC_RULE,
                 background_knowledge=_bk(ctx, names), show_progress=False,

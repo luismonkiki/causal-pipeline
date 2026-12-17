@@ -232,7 +232,7 @@ Qué más entrega para leer las clases:
   comprobable: no linealidad (RESET o HSIC entre s y el residuo de t) y cambio del mecanismo de t
   (CUSUM-κ). Si alguna avisa, `eje_C` queda como `indicada[factores;alternativa=...]`, la fila cae
   a la clase 3 o 4 y el texto dice «causa común no medida o {alternativa}».
-- `subestado_clase5` (esquema `hyp-2.3`): en la clase 5 toma uno de estos valores:
+- `subestado_clase5` (esquema `hyp-2.4`): en la clase 5 toma uno de estos valores:
   - `artifact_suspected`;
   - `not_evaluable`;
   - `invalid_test` (residuos no blancos);
@@ -252,7 +252,7 @@ Qué más entrega para leer las clases:
 Cifras medidas en el banco H2 (5 semillas, `causal-pipeline bench --level H2`):
 {H2_CIFRAS}
 
-### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.3`)
+### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.4`)
 
 Para buscar relaciones no estudiadas sin marco teórico, `generate_hypotheses` produce
 **hipótesis** con un mapa de identificación: tres ejes independientes y una clase derivada
@@ -307,6 +307,14 @@ Procedimiento:
    `no_gaussianidad`, `v_estructura`, `prior`, `ninguna`). Las aristas `---`, `o-o`, `x-x`,
    `<->` y `o->` tienen base `ninguna`: su texto es «s — t (dirección no identificada)», nunca
    usa flecha, y **el orden `source`/`target` de esas filas es arbitrario**.
+   PC robusto (IT10-3b, solo tabular continuo): en D se corre una vez PC con el test GCM
+   (Shah y Peters 2020; varianza empírica, calibrado con heterocedasticidad). La base `cpdag`
+   se retira solo si el PC robusto la orienta al revés (contradicción): queda `ninguna` con la
+   bandera informativa `orientacion_no_robusta`. Si el PC robusto la deja sin dirigir, se
+   conserva (falta de potencia, no contradicción). LiNGAM supone el error de t independiente de sus
+   padres: si Breusch–Pagan studentizado (Koenker) del residuo de t sobre [s, pa_D(t)∖{s}] da
+   p < α (columna `lingam_het_p`), la base `lingam` se retira (`lingam_heterocedastico`) y queda
+   `cpdag` si el PC robusto orienta igual o `ninguna`. La flecha nunca se invierte.
 5. **Eje C, confusión:** en esta versión solo la fuente F1. Con factores disponibles, entre las
    replicadas: si rechaza el diseño con F(t)…F(t−τ) (solo o junto con el diseño sin
    factores), `descartada[factores]`; si solo rechaza el diseño sin factores (el ajuste
