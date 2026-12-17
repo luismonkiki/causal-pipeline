@@ -1,47 +1,470 @@
-# Teoría que usa `causal_pipeline`
+# `causal_pipeline`: teoría, arquitectura y programa de validación para descubrimiento causal automatizado
 
-Inventario de toda la teoría estadística y matemática del paquete. Para cada método se indica:
-- qué hace;
-- qué supuestos necesita;
-- de dónde viene;
-- dónde está en el código;
-- en qué estado está.
+**Versión:** rediseño conceptual basado en `TEORIA_ampliada.md`  
+**Propósito:** especificación metodológica para evolucionar el pipeline; no afirma que las propuestas estén implementadas ni validadas.
 
-Estados:
-- **✅ en uso**: está programado y lo valida el banco.
-- **🟡 parcial**: está programado, pero con límites conocidos.
-- **⏳ pendiente**: está diseñado, pero no programado.
-- **💡 propuesta**: no está en el rediseño; se sugirió después.
+## 0. Principio rector y alcance del proyecto
 
-**Distinción importante:** una propuesta puede y debe someterse a validación antes de decidir si entra al pipeline. `⏳ pendiente` indica que está diseñada pero aún no programada; `💡 propuesta` indica que todavía debe precisarse. Ninguno de esos estados significa que la idea sea inviable. Una técnica solo pasa a `✅ en uso` cuando está implementada y supera los criterios de validación definidos para ella.
+`causal_pipeline` es un **motor de descubrimiento de estructuras causales a partir de datos**. Su tarea principal es recibir una tabla, series temporales, panel o conjunto de datos compatible y producir uno o varios **grafos causales candidatos**, con sus direcciones justificadas, ambigüedades, diagnósticos, estabilidad y supuestos.
 
-Los requisitos R01–R73 vienen de los informes del teórico (`informes/theory/REDISENO_PIPELINE.md`, `REDISENO_SECCION8.md`, `INFORME_TEORICO.md`). Las desviaciones respecto al diseño están en `docs/DESVIACIONES.md`. Las propuestas N01–N27 de este documento son una cartera de investigación: no implican que todas deban implementarse ni que sus supuestos se cumplan en cualquier conjunto de datos.
+El usuario **no tiene que proporcionar**:
+- una variable de tratamiento;
+- una variable de resultado;
+- un ATE, ATT, CATE u otro estimando;
+- una hipótesis causal por arista;
+- un DAG inicial;
+- conocimiento experto del dominio ni restricciones causales manuales.
 
----
+El sistema puede aceptar metadatos descriptivos opcionales —por ejemplo, columna temporal, identificador de unidad, frecuencia de muestreo, dominios o etiquetas de intervención conocidas— porque describen cómo se recolectaron los datos. No son una teoría causal impuesta por el usuario. El conocimiento previo debe ser opcional, estar apagado por defecto y quedar separado del resultado puramente data-driven.
 
-## 0. Idea general
+**“Sin teoría previa” no significa “sin supuestos”.** Ningún algoritmo puede deducir de forma universal y única la causalidad de cualquier distribución observacional. Cada familia utiliza supuestos matemáticos: Markov causal, fidelidad, suficiencia causal o tolerancia a latentes, aciclicidad, estacionariedad, independencia del ruido, no gaussianidad, invariancia, escala temporal adecuada, entre otros. El pipeline no debe ocultarlos: debe declarar cuáles usa, cuáles se diagnostican y cuáles quedan como `nv` (no verificables directamente con esos datos).
 
-Ninguna técnica identifica una causa con datos observacionales sin supuestos. Lo que hace el paquete es esto:
-1. Encuentra **candidatos** en una mitad de los datos (D).
-2. Los **confirma** en la otra mitad (C).
-3. Clasifica cada relación en **tres ejes**:
-   - **A:** si la dependencia existe;
-   - **B:** si la dirección está identificada;
-   - **C:** si se descartó un confusor.
-4. Con los tres ejes asigna una **clase de 1 a 5**.
-5. A cada relación le agrega la lista de **supuestos que necesita** y un **plan de qué medir** para hacerla más confiable.
+La promesa correcta del proyecto no es «recuperar siempre la verdad causal», sino:
 
-| Clase | Significado |
+> **Descubrir, contrastar y representar las estructuras causales compatibles con los datos y con supuestos explícitos, sin forzar una dirección ni un grafo único cuando la información no los identifica.**
+
+### 0.1 Objetivo primario frente a capacidades secundarias
+
+| Capa | Pregunta | ¿Es parte del objetivo principal? | ¿Requiere tratamiento/resultado? |
+|---|---|---:|---:|
+| Descubrimiento | ¿Qué estructura causal es compatible con los datos? | **Sí** | No |
+| Orientación | ¿Qué flechas se pueden justificar y cuáles permanecen ambiguas? | **Sí** | No |
+| Confusión/latentes | ¿Qué patrones son compatibles con confusores no observados? | **Sí** | No |
+| Validación | ¿La estructura se replica y resiste diagnósticos? | **Sí** | No |
+| Identificación gráfica | Dado un grafo y un estimando, ¿el efecto estaría identificado? | Secundaria | Sí, para un efecto concreto |
+| Estimación de efectos | ¿Cuál es el tamaño de un efecto específico? | Secundaria | Sí |
+| Diseño experimental activo | ¿Qué nueva medición/intervención reduciría la ambigüedad? | Extensión opcional | Requiere definir una acción posible |
+
+Los módulos de identificación y estimación se conservan como extensiones útiles, pero **no deben bloquear ni condicionar el descubrimiento principal**. No se debe pedir al usuario un tratamiento o resultado para generar el grafo.
+
+## 1. Contrato funcional: entrada, procesamiento y salida
+
+### 1.1 Entrada mínima
+
+- Datos en formato tabular o temporal con columnas identificables.
+- Identificación de filas y columnas sin pérdida silenciosa.
+- Tipo de dato estimado automáticamente; el usuario puede corregirlo si el detector se equivoca.
+
+### 1.2 Metadatos opcionales que sí importan
+
+| Metadato | Uso | ¿Puede inferirse? |
+|---|---|---|
+| Índice de tiempo / marcas temporales | Orden temporal y rezagos | A veces; debe confirmarse si es ambiguo |
+| ID de unidad/persona/sensor | Panel y dependencia dentro de unidad | A veces por estructura, no siempre con certeza |
+| Frecuencia de muestreo | Elegir rezagos y advertir aliasing/agregación | Puede estimarse, pero requiere validación |
+| Etiqueta de entorno/cohorte/régimen | Métodos multi-entorno e invariancia | No debe inventarse |
+| Etiqueta de intervención conocida | Métodos interventional (GIES/IGSP) | Solo con metadatos fiables |
+| Coordenadas o matriz de vecindad | Dependencia espacial/red | No deducir vecindad causal solo por proximidad |
+| Unidades físicas y diccionario de variables | Interpretación y transformaciones seguras | No siempre inferible; no es requisito para descubrir |
+
+### 1.3 Salida principal
+
+El resultado primario debe ser un **paquete de grafos y evidencias**, no una única imagen con flechas forzadas:
+
+1. `graph_candidates`: uno o varios grafos candidatos.
+2. `graph_type`: `DAG`, `CPDAG`, `PAG`, `MAG`, grafo temporal desplegado, grafo-resumen o grafo por ventanas, según lo que realmente entregue el método.
+3. `edge_evidence`: evidencia de adyacencia, orientación, método, test, estabilidad, replicación, supuestos y contradicciones por arista.
+4. `unresolved_edges`: relaciones cuya dirección o presencia no se identifica con suficiente evidencia.
+5. `latent_confounding_flags`: patrones compatibles con confusión latente; no etiquetar un latente específico como descubierto si el método solo indica posibilidad.
+6. `diagnostics`: estacionariedad, no linealidad, normalidad/no gaussianidad, ruido residual, cambios de mecanismo, faltantes, selección, medición y potencia.
+7. `assumption_ledger`: supuestos usados, diagnosticados, incumplidos y `nv`.
+8. `stability_report`: variación por bootstrap/submuestreo, partición, semillas y algoritmo.
+9. `abstentions`: métodos o aristas que el sistema decidió no evaluar y el motivo.
+10. `measurement_plan`: qué dato adicional podría reducir la ambigüedad, con coste e incertidumbre, sin prometer identificación.
+
+### 1.4 Representación de aristas y grafos
+
+- **DAG:** solo cuando el método y sus supuestos justifican un grafo acíclico completamente orientado.
+- **CPDAG:** representa una clase de equivalencia de DAG bajo suficiencia causal; las aristas no orientadas conservan ambigüedad.
+- **PAG:** representa equivalencia bajo posibles variables latentes/selección, con marcas de extremos; no equivale a identificar el confusor concreto.
+- **MAG:** grafo ancestral máximo usado en la representación de relaciones observadas con latentes/selección.
+- **Grafo temporal desplegado:** distingue `X_t → Y_(t+1)` de una relación contemporánea; puede ser acíclico aunque el sistema dinámico tenga retroalimentación entre tiempos.
+- **Grafo-resumen:** agrega ventanas/rezagos y debe conservar la información temporal detallada en otra salida.
+
+No convertir un CPDAG/PAG a DAG por conveniencia visual. Si una interfaz necesita mostrar flechas provisionales, deben marcarse explícitamente como una extensión o elección no identificada.
+
+### 1.5 Registro obligatorio por arista
+
+Cada arista candidata debe guardar, como mínimo:
+
+- variables, rezago y tipo de relación (contemporánea/temporal);
+- evidencia de adyacencia y test condicional empleado;
+- orientación y base identificadora (tiempo, v-estructura, LiNGAM, ANM, invariancia, intervención documentada, etc.);
+- algoritmos que la apoyan, contradicen o no pueden evaluar;
+- frecuencia de selección y de orientación en remuestreos;
+- resultado en D y confirmación en C;
+- posible confusión latente, factor común y controles negativos;
+- diagnósticos relevantes y supuestos no verificables;
+- clase heredada 1–5, subestado y explicación legible.
+
+Una frecuencia bootstrap de 0.9 **no es automáticamente una probabilidad del 90 % de que la arista sea causal**. Es estabilidad bajo ese mecanismo de remuestreo. Del mismo modo, un `p-value` no es la probabilidad de que la hipótesis causal sea verdadera.
+
+## 2. Límites epistemológicos que el software debe respetar
+
+### 2.1 Equivalencia observacional
+
+Con datos observacionales y supuestos habituales, distintas estructuras pueden inducir la misma distribución observada. PC suele devolver un CPDAG y FCI un PAG en vez de determinar todas las flechas. La dirección completa requiere información o asimetrías adicionales, y estas también dependen de supuestos.
+
+### 2.2 Qué significa «sin un gramo de teoría» en el producto
+
+Significa **sin teoría del dominio ni hipótesis del usuario como requisito**. No significa que el algoritmo pueda prescindir de:
+- supuestos sobre independencia condicional y fidelidad;
+- supuestos sobre variables latentes y selección;
+- supuestos temporales y de frecuencia;
+- restricciones de forma funcional o distribución del ruido;
+- hipótesis sobre estabilidad/invariancia entre entornos.
+
+El sistema debe autoseleccionar familias por tipo de datos y diagnósticos, no por conocimiento semántico inventado. Debe exponer los supuestos usados y permitir que el resultado sea «no identificado».
+
+### 2.3 Lenguaje permitido en el informe
+
+Preferir:
+- «compatible con una dirección `X → Y` bajo los supuestos A y B»;
+- «adyacencia replicada, dirección no identificada»;
+- «patrón compatible con confusión latente»;
+- «la dirección cambia entre métodos/particiones»;
+- «no hay evidencia suficiente para orientar».
+
+Evitar:
+- «se demostró que X causa Y» a partir de observación solamente;
+- «se descartaron todos los confusores»;
+- «no existe relación» cuando el estudio tiene baja potencia;
+- «el consenso de algoritmos demuestra causalidad».
+
+## 3. Arquitectura objetivo del pipeline
+
+| Módulo | Responsabilidad | Salida | Estado recomendado |
+|---|---|---|---|
+| `data_audit` | Integridad, tipos, fechas, unidades, faltantes, duplicados y detección de anomalías | Informe de calidad | Núcleo |
+| `modality_router` | Distinguir tabular, temporal, panel, multi-entorno, mixto, espacial, composicional o irregular | Plan de métodos aplicables | P1 |
+| `preprocessing` | Transformaciones aprendidas solo en D y aplicadas sin reajuste en C | Datos transformados + registro | Núcleo |
+| `diagnostics` | Estacionariedad, tendencias, cambio de régimen, linealidad, gaussianidad, colinealidad, ruido y potencia | Diagnósticos | Núcleo |
+| `ci_test_registry` | Tests de independencia condicional según tipo y supuestos | Evidencia de independencia | P1 experimental |
+| `discovery_families` | Ejecutar métodos constraint-based, score-based, híbridos, funcionales y temporales cuando apliquen | Grafos candidatos | Núcleo + P1 |
+| `graph_ensemble` | Conservar CPDAG/PAG y procedencia; resumir desacuerdos sin votación ciega | Conjunto de grafos/evidencias | P1 |
+| `split_confirm` | Descubrir en D y confirmar en C con hueco/bloques apropiados | Evidencia independiente | Núcleo |
+| `stability` | Bootstrap/submuestreo por bloques/unidades y estabilidad de aristas/orientaciones | Estabilidad | Núcleo |
+| `latent_and_selection` | Evaluar factores, confusión latente, selección y proxies | Alertas y alternativas | Núcleo + experimental |
+| `graph_uncertainty` | Propagar múltiples grafos y equivalencias | Ambigüedad estructural | P1 |
+| `sensitivity` | Sensibilidad a confusión no medida, errores y especificación | Robustez | Núcleo + extensiones |
+| `measurement_plan` | Qué dato/entorno/replicación ayudaría más | Plan por arista y global | Núcleo + N05/N25 |
+| `post_discovery_identification` | GAC/ID sobre grafos y estimandos concretos | Identificable/no identificable | Opcional posterior |
+| `post_discovery_estimators` | G-methods, DML/AIPW/TMLE, LP, causal forests y diseños específicos | Efectos estimados | Opcional posterior |
+| `reporting` | Informe reproducible y lenguaje calibrado | Informe + grafos | Núcleo |
+
+La arquitectura separa descubrimiento de identificación y estimación. Un estimador de efectos no puede añadir por sí solo flechas al grafo de descubrimiento; un método de descubrimiento no proporciona automáticamente un efecto numérico.
+
+## 4. Enrutamiento automático por modalidad de datos
+
+| Datos detectados | Familia primaria | Alternativas/contrastes | Advertencias esenciales |
+|---|---|---|---|
+| Tabla transversal continua | PC/PC-stable, GES/FGES, FCI/GFCI, LiNGAM/ANM si aplican | NOTEARS/DAGMA, CAM/SCORE | Markov equivalence; latentes; no asumir causal sufficiency |
+| Tabla discreta/categórica | PC/FCI con tests discretos, score-based Bayesian networks | GFCI, modelos mixtos | Cardinalidad, tablas escasas y potencia de tests G² |
+| Datos mixtos | Tests CI mixtos y modelos gráficos mixtos | GFCI y métodos compatibles | Evitar convertir ordinales/categorías a números continuos sin justificación |
+| Series multivariadas regulares | PCMCI+, VARLiNGAM, LPCMCI | TiMINo, DYNOTEARS, cMLP/TCDF, tsFCI | Estacionariedad, rezagos, autocorrelación, agregación y variables no observadas |
+| Series no estacionarias / varios regímenes | CD-NOD, ICP/invariancia, R69 como diagnóstico de segmentos | J-PCMCI+ en conjuntos comparables | Un cambio de distribución no demuestra una intervención ni un entorno causal válido |
+| Panel / varias unidades | Métodos temporales por unidad y multi-dataset si procede | J-PCMCI+, ICP, factores comunes | Dependencia transversal, shocks comunes, heterogeneidad e interferencia |
+| Intervenciones conocidas | GIES/IGSP y algoritmos interventional | Comparación observacional vs. interventional | Solo usar etiquetas verificadas de intervención; no inferirlas de un cambio de distribución |
+| Datos espaciales/red | Modelos que incluyan estructura de vecindad/exposición | Factores espaciales y análisis de sensibilidad | Coordenadas no bastan para inferir vecindad causal |
+| Composicionales | Transformación log-ratio apropiada y tests posteriores | Modelos específicos para composiciones | La restricción de suma puede inducir dependencia espuria |
+| Eventos/tiempo irregular | Métodos puntuales, CTBN o modelos de estado, según variable | N27 y modelos temporales específicos | No interpolar sin cuantificar la distorsión ni tratar todas las modalidades como CTBN |
+
+El router recomienda métodos **antes de observar el resultado confirmatorio C**. Si la elección de familia depende de resultados descubiertos en D, debe quedar registrada y la inferencia en C debe evaluar el procedimiento completo, no solo el algoritmo ganador.
+
+## 5. Evidencia para orientar una flecha
+
+Una orientación debe indicar qué asimetría la respalda:
+
+| Base de orientación | Puede aportar | Limitación |
+|---|---|---|
+| Orden temporal / rezago | Orientar relaciones entre tiempos distintos | La frecuencia de muestreo puede ocultar o invertir la apariencia temporal; no siempre identifica contemporáneas |
+| V-estructura / colisionador | Orientar ciertas flechas en CPDAG/PAG | Depende de fidelidad y de no cometer errores en conjuntos separadores |
+| Lineal + ruido no gaussiano independiente (LiNGAM) | Orientación en clases de SEM lineales | Falla o pierde identificación con gaussianidad, dependencia de ruidos, latentes y especificación incorrecta |
+| Modelos de ruido aditivo (ANM/RESIT/CAM/TiMINo) | Asimetría causa-ruido en algunos modelos no lineales | No cubre toda no linealidad; puede fallar con ruido dependiente, latentes o modelos post-noise no aditivos |
+| Invariancia entre entornos | Padres causales pueden conservar mecanismo cuando cambian otros mecanismos | Requiere entornos comparables y cambios informativos; invarianza no es automáticamente exogeneidad |
+| Intervención documentada | Puede romper equivalencias y orientar | Requiere conocer asignación, objetivo, cumplimiento y posibles efectos fuera de objetivo |
+| Información no estacionaria / cambio de distribución | Puede revelar cambios independientes de mecanismos | Puede confundirse con tendencia común, mezcla de poblaciones, medición cambiante o selección |
+| Entropía/CCM/Granger/medidas espectrales | Evidencia de dependencia direccional/predictiva | No son por sí solas identificación de causalidad estructural |
+
+**Regla:** si ninguna base identificadora resulta aplicable, la arista permanece sin orientación causal. No se orienta por correlación simple, por el signo del coeficiente ni por la mera precedencia en una serie agregada.
+
+## 6. Principios de validación de extremo a extremo
+
+1. Separar desarrollo, confirmación y evaluación final independiente. Ningún hiperparámetro ni umbral se ajusta mirando el banco final.
+2. Usar D/C con hueco temporal o por unidades según el diseño; para datos temporales, evitar mezcla aleatoria que filtre autocorrelación.
+3. Evaluar el pipeline completo, incluido router, selección de pruebas, umbrales, consenso y clasificación; no evaluar solo el estimador final.
+4. Reportar resultados por régimen de DGP, tamaño muestral, número de variables, densidad, latentes, no linealidad, gaussianidad, faltantes, selección y frecuencia temporal.
+5. Medir por separado adyacencia, orientación, confusión latente, estabilidad, falsos positivos, falsos negativos y capacidad de abstenerse.
+6. Comparar contra líneas base simples y fuertes; ninguna familia debe ganar por el mismo supuesto que se usó para generar todos los datos de prueba.
+7. Mantener escenarios fuera de distribución y de fallo deliberado. El método debe saber cuándo no funciona.
+8. Repetir con semillas y réplicas múltiples; publicar intervalos y dispersión, no solo la mejor corrida.
+9. En datos reales sin grafo verdadero conocido, presentar análisis de plausibilidad/replicación/intervención; no convertir un grafo experto discutible en verdad absoluta.
+10. Un método nuevo se acepta solo cuando mejora un objetivo predefinido sin degradar de forma inaceptable otras métricas, especialmente falsos positivos, recall y abstención.
+
+## 7. Nuevas teorías y métodos para experimentar (N28–N48)
+
+Los métodos siguientes amplían N01–N27 y el inventario R01–R73. No son órdenes de implementación ni votos adicionales para el consenso. Cada uno debe competir en escenarios donde sus supuestos sean apropiados y también probarse en escenarios donde se espera que falle.
+
+| ID | Método / familia | Qué podría aportar al descubrimiento | Validación y límites | Prioridad inicial |
+|---|---|---|---|---|
+| **N28** | **GES / FGES (búsqueda por puntuación)** | Buscar clases de equivalencia de grafos maximizando una puntuación (p. ej., BIC) con operaciones de añadir/eliminar/reorientar aristas. Aporta una familia diferente a PC/FCI y puede escalar con variantes rápidas | Comparar con PC, GFCI y verdad del DGP en lineales/no lineales, densidades, n/p y latentes. GES clásico suele depender de suficiencia causal y supuestos de score; FGES no debe tratarse como robusto a latentes por defecto | P1 |
+| **N29** | **GFCI y MMHC (métodos híbridos)** | Combinar búsqueda por puntuación y tests CI; GFCI incorpora una etapa FCI para tolerar posibles latentes, mientras MMHC combina aprendizaje de vecindarios y búsqueda por puntuación | Comparar recuperación de skeleton, orientación, latentes, coste y sensibilidad a los tests CI. No asumir que el componente híbrido hereda todas las garantías de cada pieza | P1 |
+| **N30** | **NOTEARS, DAGMA, GOLEM y GraN-DAG** | Aprendizaje de DAG mediante optimización continua/diferenciable; pueden ser útiles con muchas variables y SEM parametrizados | Evaluar óptimos locales, escalado, umbral de aristas, sensibilidad a hiperparámetros, ruido y variables latentes. Contrastar DAG aprendido con CPDAG/PAG y métodos clásicos. Una restricción de aciclicidad no demuestra causalidad ni resuelve confusión | P1 experimental |
+| **N31** | **Suite funcional no lineal: RESIT, CAM, SCORE y post-nonlinear ANM** | Probar asimetrías funcionales más allá de LiNGAM y ANM focal de N08: regresión + independencia de residuos, modelos aditivos y métodos basados en score de densidad | Crear DGP lineales/no lineales, additive/non-additive, gaussianos/no gaussianos, con heterocedasticidad y latentes. Medir orientación errónea, calibración del test residuo-causa y coste. Activar solo con supuestos compatibles | P1 experimental |
+| **N32** | **Banco de tests de independencia condicional (CI) y selector validado** | Sustituir dependencia de un único test por una batería: correlación parcial/Fisher-z, G²/χ², HSIC/KCI, CMIknn, GPDC y tests mixtos según tipo de datos | Medir tamaño empírico bajo nula, potencia, sensibilidad a dimensión del conjunto de ajuste, autocorrelación y datos mixtos. El selector se decide con diagnósticos de D y se congela antes de C. Controlar multiplicidad y selección adaptativa | P1 muy alta |
+| **N33** | **Aprendizaje bayesiano de estructura y promedio de grafos** | Obtener distribuciones posteriores sobre estructuras o clases de equivalencia, en vez de elegir un único grafo ganador; BGe/BDeu y MCMC son líneas de partida | Verificar recuperación y calibración en DAGs conocidos; sensibilidad a priors, espacio de grafos, score y convergencia MCMC. La probabilidad posterior es condicional al modelo/prior, no una probabilidad objetiva de causalidad | P2 |
+| **N34** | **Invariance Causal Prediction (ICP), IGSP/UT-IGSP y métodos multi-entorno** | Aprovechar cambios entre cohortes/regímenes para identificar conjuntos de padres o mejorar orientaciones sin pedir teoría del dominio | Simular cambios en mecanismos causales y no causales, confusores compartidos, shifts de covariables y entornos mal etiquetados. Requiere entornos comparables e informativos; no tratar unidades arbitrarias como entornos | P1/P2 |
+| **N35** | **Métodos temporales no lineales y neuronales: cMLP, TCDF, NTS-NOTEARS, DYNOTEARS, tsFCI** | Cubrir mecanismos temporales no lineales, alta dimensión y posibles confusores latentes con familias diferentes a PCMCI/VARLiNGAM | Evaluar en los mismos DGP, medir ventana y grafo-resumen, selección de rezagos, estabilidad, interpretabilidad y coste. Las redes neuronales pueden capturar predictibilidad pero no convierten automáticamente sus pesos/atenciones en flechas causales | P1 experimental |
+| **N36** | **DOTS (Diffusion Ordered Temporal Structure)** | Enfoque reciente de descubrimiento temporal que explora múltiples órdenes causales mediante métodos basados en difusión/score matching; candidato para contrastar grafos temporales | Prototipo de investigación, aún no núcleo. Verificar código, reproducibilidad, escala, supuestos de estacionariedad/ruido y generalización más allá de los bancos publicados. Repetir en un benchmark independiente y comparar con PCMCI+, LPCMCI, TiMINo y DYNOTEARS | P2 experimental |
+| **N37** | **Transfer Entropy / Directed Information** | Detectar dependencia predictiva dirigida y posibles relaciones no lineales que tests lineales no capturan | Usar como diagnóstico complementario a PCMCI/CI, con corrección por historia, sesgo de estimación, longitud de serie, discretización y confusores comunes. Nunca usar TE/DI sola para afirmar una arista causal estructural | P2 diagnóstico |
+| **N38** | **Convergent Cross Mapping (CCM)** | Investigar causalidad en sistemas dinámicos no lineales/deterministas donde la reconstrucción de estados pueda contener información de variables acopladas | Banco específico con sistemas dinámicos, acoplamiento, sincronización, drivers comunes, observaciones ruidosas y longitud temporal. No es método general para datos tabulares; sincronización y drivers comunes pueden generar interpretaciones engañosas | P3 muy especializado |
+| **N39** | **Granger espectral / causalidad en frecuencia** | Examinar qué bandas de frecuencia aportan dependencia predictiva dirigida en series temporales | Contrastar con estructura temporal conocida; variar frecuencia, longitud, estacionariedad, filtrado y factores comunes. Reportar predictibilidad espectral, no identificación causal estructural por sí sola | P2/P3 |
+| **N40** | **Descubrimiento espacial y control de confusión espacial** | Modelar dependencia espacial, factores geográficos compartidos, vecinos y propagación entre unidades | Requiere coordenadas/matriz de vecindad o definición de red con procedencia clara. Comparar modelos con/sin factores espaciales y errores espaciales; no equiparar proximidad con causalidad | P3 según datos |
+| **N41** | **Grafo causal con variables mixtas, ordinales y categóricas** | Evitar convertir indiscriminadamente categorías a números y permitir CI/score compatibles con variables discretas, continuas y ordinales | Construir DGP de variables mixtas, categorías raras, ordinalidad y n pequeño. Comparar discretización, tests mixtos y modelos gráficos mixtos; medir sesgo de codificación y potencia | P1 si el input lo requiere |
+| **N42** | **Datos composicionales y transformaciones log-ratio** | Evitar dependencias espurias por variables que suman una constante (porcentajes, proporciones, microbioma, presupuestos) | Crear DGP composicional y no composicional, ceros estructurales y distintos métodos de tratamiento de ceros; comparar descubrimiento en escala cruda vs. log-ratio. Registrar transformación y su interpretación | P2 según datos |
+| **N43** | **Feedback, ciclos y modelos dinámicos** | Distinguir retroalimentación real de un DAG temporal desplegado; evaluar modelos cíclicos de equilibrio o procesos dinámicos | Comparar DAG con rezagos, dynamic Bayesian networks, CTBN para estados finitos y modelos estructurales cíclicos solo donde aplique. No romper ciclos arbitrariamente para forzar un DAG transversal | P2 experimental |
+| **N44** | **Tests robustos: colas pesadas, outliers, heterocedasticidad y dependencia** | Reducir aristas falsas por valores extremos, distribuciones pesadas, varianza cambiante y tests CI mal calibrados | Comparar correlación robusta/rangos, métodos kernel, permutaciones apropiadas y bootstrap por bloques. Eliminar outliers no es la solución por defecto: conservar, modelar y hacer sensibilidad | P1 |
+| **N45** | **Calibración de grafos y abstención selectiva** | Convertir estabilidad, score y evidencia en un reporte calibrado; permitir abstenerse cuando la evidencia no alcance el nivel fijado | En simulación, calibrar probabilidades solo si se emiten probabilidades (Brier, log score, reliability curves); evaluar selective risk vs. cobertura. Separar probabilidad posterior, frecuencia de bootstrap y puntuación de evidencia | P1 muy alta |
+| **N46** | **Curvas de potencia y suficiencia de muestra por arista/grafo** | Evitar tratar una arista no detectada como inexistente cuando la muestra no tiene potencia suficiente | Variar n, p, densidad, efecto, ruido y latentes; trazar potencia/recall vs. n y estabilidad. Reportar `insufficient_power` o `not_evaluable` en lugar de clase 5 por defecto | P1 muy alta |
+| **N47** | **Nonlinear ICA / cambios auxiliares no estacionarios** | Explorar si señales auxiliares como tiempo, contexto o regímenes permiten identificar componentes latentes no lineales y sus dependencias | Validar solo en DGP que satisfagan las condiciones de identificabilidad (cambios suficientes/independientes, variable auxiliar informativa, etc.). Comparar con factores lineales, CD-NOD y LPCMCI; evitar prometer recuperación general de latentes | P3 investigación |
+| **N48** | **Router y ensemble basado en aplicabilidad, no en mayoría** | Elegir familias/tests según modalidad y diagnósticos predefinidos; conservar resultados separados y construir una matriz de evidencia por arista | Simular casos donde los métodos discrepan por supuestos, no gaussianidad, no linealidad, latentes, muestreo y potencia. Medir si el router reduce falsos positivos/FN frente a ejecutar todos y votar. El router también debe evaluarse en holdout | P1 arquitectónico |
+
+### 7.1 Qué métodos no deben entrar como «votos causales»
+
+- **Granger, Transfer Entropy, Directed Information y Granger espectral:** describen información predictiva dirigida bajo condiciones concretas. Pueden apoyar diagnóstico temporal, pero un driver común omitido puede producir dirección predictiva sin causalidad directa.
+- **CCM:** se reserva para sistemas dinámicos no lineales concretos y debe superar pruebas de sincronización, driver común y tamaño de serie.
+- **TCDF, cMLP y otras redes neuronales:** sus pesos, atención o importancia de variables no equivalen automáticamente a flechas causales; deben validarse con intervenciones sintéticas y estabilidad.
+- **NOTEARS/DAGMA/GOLEM:** la optimización de una matriz acíclica puede producir un DAG matemáticamente válido pero causalmente incorrecto si el modelo está mal especificado o hay latentes.
+- **Bayesian graph averaging:** su incertidumbre depende de priors, likelihood, parametrización y cobertura del espacio de grafos.
+- **P-values de tests CI:** no son votos entre métodos; deben integrarse en un procedimiento de selección y multiplicidad previamente definido.
+
+### 7.2 Orden de experimentación de N28–N48
+
+1. **N32 + N44 + N46:** fiabilidad de tests CI, robustez a datos difíciles y potencia. Sin tests fiables, cualquier algoritmo constraint-based hereda el error.
+2. **N28 + N29:** añadir familias score-based e híbridas para que el proyecto no dependa solo de tests CI.
+3. **N31 + N35:** ampliar modelos funcionales/no lineales y temporales con una comparación controlada.
+4. **N48 + N45 + N33:** router por supuestos, evidencia trazable y calibración/abstención del grafo.
+5. **N30 + N34 + N36:** optimización continua, invariancia y métodos temporales recientes; solo tras tener bancos exigentes.
+6. **N41–N43:** activar según tipo de datos real recibido.
+7. **N37–N40 y N47:** conservar como líneas especializadas; no convertirlas en núcleo salvo evidencia clara de mejora.
+
+## 8. Reglas de diseño para que el grafo sea más creíble
+
+### 8.1 No usar un consenso ingenuo
+
+El pipeline debe crear por arista una matriz como esta:
+
+| Campo | Ejemplo de interpretación |
 |---|---|
-| 1 | Dependencia replicada, dirección identificada y confusor descartado |
-| 2 | Dependencia replicada, pero la explica un factor común (confusor indicado) |
-| 3 | Dependencia replicada y dirección identificada, sin poder descartar un confusor |
-| 4 | Dependencia replicada sin dirección identificada |
-| 5 | No replicada, o artefacto (determinista, estacional) |
+| `adjacency_support` | Métodos aplicables que encuentran la relación |
+| `adjacency_contradiction` | Métodos aplicables que la eliminan |
+| `orientation_support` | Evidencias que orientan en el sentido propuesto |
+| `orientation_conflict` | Métodos que sugieren la dirección contraria |
+| `not_applicable` | Métodos cuyos supuestos/modalidad no corresponden |
+| `stability` | Frecuencia bajo el remuestreo definido |
+| `replication` | Repetición en C/holdout y otros entornos comparables |
+| `latent_flag` | Evidencia compatible con confusión/latente |
+| `failure_reasons` | Poca potencia, test mal calibrado, no estacionariedad, etc. |
 
----
+No sumar todos estos campos en un «causal confidence» opaco. Si se necesita un ranking, mostrar dimensiones separadas y explicar su calibración.
 
-## 1. Preparación de los datos
+### 8.2 Conservar ambigüedad gráfica
+
+- Las marcas `o→`, `↔`, `—` y las orientaciones parciales tienen significado; no reemplazarlas por flechas definitivas.
+- Mantener el CPDAG/PAG y, si se generan DAGs compatibles, guardarlos como conjunto.
+- Una flecha solo se considera robusta si se sostiene en confirmación y la base identificadora está documentada.
+- Si métodos válidos discrepan, mostrar las orientaciones alternativas.
+
+### 8.3 Controlar selection bias y fuga de información
+
+- Aprender transformaciones, imputaciones, selección de variables, rezagos y umbrales en D; aplicarlos a C sin reajustar.
+- Si se selecciona el test o algoritmo tras revisar D, la validación C debe evaluar todo el proceso adaptativo.
+- No buscar repetidamente hasta conseguir la dirección deseada.
+- Mantener un banco final completamente oculto al desarrollo.
+- En tiempo, dividir por bloques y dejar huecos adecuados; en panel, separar unidades o grupos cuando la dependencia intragrupo lo exija.
+
+### 8.4 No equiparar estabilidad con verdad
+
+Una arista puede ser estable y estar sesgada por un confusor común, una variable omitida, selección o error de medición. La estabilidad es condición útil, no suficiente.
+
+### 8.5 Reportar niveles distintos de evidencia
+
+1. Dependencia estadística.
+2. Adyacencia compatible con el grafo.
+3. Orientación compatible con una base identificadora.
+4. Resistencia a confusión/selección bajo diagnósticos concretos.
+5. Replicación y estabilidad.
+6. Supuestos no verificables.
+
+Un buen resultado puede tener alta evidencia de adyacencia y baja evidencia de orientación. El reporte debe permitir esa combinación.
+
+## 9. Revisión del sistema de clases 1–5
+
+Se conserva el sistema heredado para compatibilidad, pero las definiciones deben interpretarse con cautela:
+
+| Clase heredada | Definición recomendada y lenguaje público |
+|---|---|
+| **1** | Dependencia replicada; dirección identificada bajo una base explícita; no se detecta confusión relevante en las pruebas disponibles. No significa que todos los confusores posibles hayan sido descartados. |
+| **2** | Dependencia replicada con patrón compatible con factor común/confusión; la relación directa no queda respaldada como tal en el modelo evaluado. No afirmar que un latente concreto fue identificado salvo evidencia adicional. |
+| **3** | Dependencia replicada y orientación respaldada, pero confusión residual/no medida no descartada. |
+| **4** | Dependencia replicada, pero dirección no identificada; reportar CPDAG/PAG o marca no orientada. |
+| **5** | No confirmada o probable artefacto. Debe incluir subestado: `not_replicated`, `artifact_suspected`, `insufficient_power`, `not_evaluable` o `invalid_test`. No agrupar baja potencia con evidencia de inexistencia. |
+
+La clase 1 debe decir «sin confusor detectado bajo los supuestos y diagnósticos declarados», no «confusor descartado» en sentido absoluto. La clase 5 no debe tratar una falta de potencia como falsación.
+
+## 10. Módulos secundarios que no deben contaminar el descubrimiento primario
+
+Se conservan en la cartera porque pueden ser valiosos una vez que el usuario solicite estudiar efectos específicos; no se piden como entrada para construir grafos.
+
+| Familia | Métodos | Condición de uso |
+|---|---|---|
+| Identificación gráfica | GAC, ID algorithm, do-calculus (N11–N12) | Se requiere grafo, tratamiento, resultado y estimando explícitos |
+| Estimación longitudinal | MSM/IPTW, g-formula, structural nested models (N13) | Tratamiento repetido, confusión dependiente del tiempo y estimando definido |
+| Efectos dinámicos | Local Projections (N15) | Shock/estimando causal definido; no descubre por sí solo el shock |
+| Heterogeneidad | Causal Forests/CATE (N16) | Tratamiento, resultado, covariables y supuestos claros |
+| Transportabilidad | N17 | Población fuente/objetivo y mecanismos invariantes especificados |
+| Intervención | GIES/IGSP (N18) | Datos interventional etiquetados de forma fiable; opcional para el modo principal |
+| Interferencia | N19 | Red/exposición entre unidades y estimando de derrame |
+| Cotas | N21 | Efecto parcialmente identificado y supuestos de acotación |
+| Estimadores doblemente robustos | AIPW/TMLE (N23) | Tratamiento/resultado y confusión medida; no corrigen latentes por sí solos |
+| Diseños cuasi-experimentales | DiD, control sintético, RD (N24) | Diseño de asignación/evento/umbral con supuestos propios |
+| Mediación | N26 | Mediador temporalmente definido y supuestos adicionales |
+| Proximal causal | R72 | Proxies válidos y condiciones de bridge; no es un detector universal de latentes |
+| Instrumentos | R71/2SLS | Justificación sustantiva y pruebas de relevancia/exclusión; no inferir validez solo de los datos |
+
+Estos módulos pueden consumir el grafo descubierto como insumo, pero su ejecución no debe modificar retrospectivamente la orientación del grafo primario sin una nueva etapa de validación documentada.
+
+## 11. Programa de bancos sintéticos y benchmarks
+
+### 11.1 Familias de DGP mínimas
+
+- lineal gaussiano; lineal no gaussiano; varianzas de ruido iguales/desiguales;
+- no lineal aditivo; no lineal no aditivo; post-nonlinear;
+- ruido heterocedástico, colas pesadas y outliers;
+- latentes contemporáneos y rezagados; factores débiles/fuertes; confusores locales/globales;
+- variables observadas que son hubs o mediadores; colisionadores;
+- cambios de mecanismo, cambio solo de marginales y cambio de medición;
+- no estacionariedad, tendencias, raíz unitaria, cointegración y cambio estructural;
+- feedback dinámico, relaciones contemporáneas y distintos retrasos causales;
+- muestreo irregular, frecuencia baja, agregación y aliasing temporal;
+- datos mixtos, discretos, ordinales, composicionales y espaciales;
+- datos faltantes MCAR/MAR/MNAR, censura y selección por colisionador;
+- error de medición en nodos y variables proxy;
+- heterogeneidad de mecanismos entre unidades/entornos e interferencia;
+- alta dimensión, grafos densos/esparsos y distintos n/p.
+
+### 11.2 Escenarios deliberados de fallo
+
+Incluir explícitamente:
+- gaussianidad que elimina la identificabilidad de LiNGAM;
+- confusión latente que viola causal sufficiency;
+- no linealidad que rompe pruebas lineales;
+- ruido dependiente que rompe ANM/LiNGAM;
+- causalidad contemporánea no identificable por orden temporal;
+- frecuencia de muestreo que oculta el rezago causal;
+- shift de distribución sin cambio del mecanismo causal;
+- mecanismos que cambian y rompen invariancia;
+- prueba CI con p-valores descalibrados por alta dimensión;
+- selección adaptativa que sobreajusta el banco;
+- falta de potencia que produce ausencia de arista;
+- múltiples DAGs observacionalmente equivalentes.
+
+El sistema debe abstenerse o degradar la conclusión en estos casos. Una precisión alta en escenarios favorables no compensa falsos positivos catastróficos en escenarios no compatibles.
+
+### 11.3 Benchmarks
+
+Usar bancos sintéticos generados desde DGP conocidos y benchmarks públicos adecuados a cada modalidad. Para series temporales, el TSCD Benchmark proporciona un marco de comparación entre algoritmos como PCMCI/PCMCI+, VARLiNGAM, DYNOTEARS, TCDF, TiMINo, CAM y métodos recientes; debe verificarse la versión, protocolo y disponibilidad de cada dataset antes de reproducir resultados. Los datos reales sin grafo verdadero no deben evaluarse con una «verdad» experta como si fuera absoluta: se usan para replicación, coherencia externa, sensibilidad y contraste con intervenciones conocidas si existen.
+
+### 11.4 Métricas
+
+| Dimensión | Métricas |
+|---|---|
+| Adyacencia | Precision, recall, F1, FDR/FPR, SHD de skeleton |
+| Orientación | Arrow precision/recall, reversals, SHD dirigido, SID si corresponde |
+| Equivalencia | Distancia a CPDAG/PAG/MAG verdadero cuando se conozca |
+| Calibración | Brier/log score/reliability solo si hay probabilidades bien definidas |
+| Estabilidad | Frecuencia de selección/orientación y variación entre bloques/semillas |
+| Abstención | Cobertura vs. error selectivo; tasa de `not_evaluable` correctamente asignada |
+| Robustez | Rendimiento por escenario, cambio de régimen, latentes, n/p y no linealidad |
+| Eficiencia | Tiempo, memoria, escalabilidad, sensibilidad al presupuesto |
+| Clase | Matriz 5×5, precisión/recall/F1 por clase y subestado de clase 5 |
+
+No reducir todas las métricas a una única puntuación que pueda ocultar un recall bajo o una orientación errónea.
+
+## 12. Roadmap recomendado para la arquitectura redefinida
+
+### Fase 0 — Congelar y auditar lo que existe
+
+1. Documentar R01–R73 por implementación real, desviación y prueba asociada.
+2. Confirmar D/C, hueco, transformaciones entrenadas en D y confirmación limpia en C.
+3. Completar N01 (Wilson), N02 (desacuerdo/FN), N06 (matriz de confusión) y N45/N46 (abstención y potencia).
+4. Revisar que ninguna clase 1/5 haga afirmaciones absolutas sobre confusores o ausencia de relación.
+
+### Fase 1 — Mejorar la base estadística
+
+1. N32: banco de tests CI y calibración bajo nulas reales.
+2. N44: robustez a outliers, colas pesadas y heterocedasticidad.
+3. N48: router por aplicabilidad y matriz de evidencia, sin mayoría ciega.
+4. N28/N29: GES/FGES y GFCI/MMHC como familias alternativas.
+5. N33: promedio bayesiano de grafos como informe de incertidumbre, si el coste es viable.
+
+### Fase 2 — Resolver mejor latentes y no linealidad
+
+1. R69/R70/R71 con salvaguardas.
+2. N09 LPCMCI y N31 suite funcional no lineal.
+3. N34 invariancia multi-entorno y N10 J-PCMCI+ donde los datos sean adecuados.
+4. N30 NOTEARS/DAGMA/GOLEM como contraste, no como reemplazo inmediato.
+
+### Fase 3 — Fortalecer estructuras temporales
+
+1. N35: comparar TiMINo, DYNOTEARS, cMLP, TCDF y tsFCI.
+2. R61 y N07: estacionariedad, frecuencia y agregación temporal.
+3. N36 DOTS como experimento de investigación con benchmark externo.
+4. N37/N39 como diagnósticos predictivos; N38 CCM solo en sistemas dinámicos apropiados.
+
+### Fase 4 — Datos especiales y extensiones posteriores
+
+1. N41/N42/N40 si los usuarios entregan datos mixtos, composicionales o espaciales.
+2. N43 si aparecen ciclos/feedback no representables por el grafo temporal habitual.
+3. N14/N22 y N47 para faltantes/selección y latentes no lineales.
+4. GAC/ID, G-Methods, AIPW/TMLE y otros estimadores como módulos posteriores a la pregunta causal específica.
+
+### Compuerta de decisión por propuesta
+
+Cada método debe terminar en una de cuatro decisiones versionadas:
+- **Núcleo:** mejora reproducible, supuestos explícitos, coste adecuado y validación independiente.
+- **Opcional:** mejora solo en una modalidad o escenario bien identificado.
+- **Investigación:** promesa teórica, pero falta evidencia o reproducibilidad.
+- **Descartar/posponer:** no mejora líneas base o añade falsos positivos/coste sin beneficio.
+
+No rebajar umbrales después de mirar el banco final. Un resultado negativo delimita el ámbito del método; no debe ocultarse.
+
+## 13. Referencias bibliográficas iniciales y fuentes de orientación
+
+La bibliografía de R01–R73 y N01–N27 se conserva en el Anexo A. Para las nuevas familias N28–N48, comenzar por:
+
+- Huber, M. (2024). *An introduction to causal discovery*. Journal of Economic Surveys. Introducción a descubrimiento causal data-driven y sus supuestos.
+- Chickering, D. M. (2002). *Optimal structure identification with greedy search*. Journal of Machine Learning Research. GES y búsqueda de clases de equivalencia.
+- Tsamardinos, I. et al. (2006). Trabajos sobre MMHC y aprendizaje híbrido de estructura.
+- Ramsey, J. et al. (2012). Trabajos de GFCI y descubrimiento híbrido con variables latentes.
+- Zheng, X. et al. (2018). *DAGs with NO TEARS: Continuous Optimization for Structure Learning*. NeurIPS.
+- Bello, K. et al. (2022). *DAGMA: Learning DAGs via M-matrices and a Log-Determinant Constraint*. NeurIPS.
+- Rolland, P. et al. (2022). *Score Matching Enables Causal Discovery of Nonlinear Additive Noise Models*. ICML/PMLR.
+- Hoyer, P. et al. (2008). *Nonlinear causal discovery with additive noise models*. NeurIPS.
+- Bühlmann, P. et al. (2014). *CAM: Causal additive models, modeling assumptions and causal discovery with additive models*. Annals of Statistics.
+- Zhang, K. et al. (2020). *Causal Discovery from Heterogeneous/Nonstationary Data*. Journal of Machine Learning Research (CD-NOD).
+- Assaad, C. K., Devijver, E. y Gaussier, E. (2023). *Survey and Evaluation of Causal Discovery Methods for Time Series*. IJCAI.
+- Sanchez, P. P. et al. (2025, preprint). *Causal Ordering for Structure Learning From Time Series* (DOTS). Tratar como trabajo reciente en evaluación, no como consenso establecido.
+- Schreiber, T. (2000). *Measuring Information Transfer*. Physical Review Letters. Transfer entropy como medida de transferencia de información, no identificación causal universal.
+- Sugihara, G. et al. (2012). *Detecting Causality in Complex Ecosystems*. Science. Convergent cross mapping en sistemas dinámicos.
+- Peters, J., Bühlmann, P. y Meinshausen, N. (2016). *Causal inference by using invariant prediction*. Journal of the Royal Statistical Society: Series B.
+- Künsch, H. R. (1989). *The jackknife and the bootstrap for general stationary observations*. Annals of Statistics.
+
+## Anexo A. Inventario técnico existente y propuestas previas
+
+El siguiente inventario conserva la información de R01–R73 y N01–N27 que ya estaba en `TEORIA_ampliada.md`. Se mantiene para trazabilidad; las decisiones de alcance y prioridad de este rediseño prevalecen cuando se distingue descubrimiento principal de identificación/estimación posterior.
+
+### A1. Preparación de los datos
 
 | Método | Teoría y supuestos | Referencia | Código | Estado |
 |---|---|---|---|---|
@@ -51,7 +474,7 @@ Ninguna técnica identifica una causa con datos observacionales sin supuestos. L
 | Estacionalidad en Z (R58) | La estacionalidad común produce correlación espuria; se controla | — | `hypotheses` (artefacto estacional) | 🟡 |
 | Presupuesto de rezagos y complejidad (R18, R47) | Con p·τ grande frente a T el VAR no se identifica: se limita τ_max y se avisa | — | `api.Budget` | ✅ |
 
-## 2. Descubrimiento de candidatos (en D)
+### A2. Descubrimiento de candidatos (en D)
 
 | Método | Teoría y supuestos | Referencia | Código | Estado |
 |---|---|---|---|---|
@@ -66,7 +489,7 @@ Ninguna técnica identifica una causa con datos observacionales sin supuestos. L
 
 **Ampliaciones de descubrimiento candidatas:** N09 (LPCMCI) se centra en confusores latentes en series temporales autocorrelacionadas; N10 (J-PCMCI+) estudia varios conjuntos/contextos relacionados. Son alternativas con ámbitos distintos y se validarán frente a PCMCI+; sus resultados no deben mezclarse como votos equivalentes. Ver §10.
 
-## 3. Confirmación (en C)
+### A3. Confirmación (en C)
 
 | Método | Teoría y supuestos | Referencia | Código | Estado |
 |---|---|---|---|---|
@@ -80,7 +503,7 @@ Ninguna técnica identifica una causa con datos observacionales sin supuestos. L
 | DML opcional (R46) | Efecto con aprendizaje automático y ortogonalización (Neyman); las particiones usan la semilla | Chernozhukov et al. 2018 | `causal_estimators.estimate_dml` | ✅ |
 | e-valores y doble división (R63) | Inferencia válida en cualquier momento; combinación de evidencias | Vovk y Wang 2021; Wang y Ramdas 2022 | — | ⏳ P2 |
 
-## 4. Eje B: dirección
+### A4. Eje B: dirección
 
 | Base | Teoría y supuestos | Referencia | Estado |
 |---|---|---|---|
@@ -93,7 +516,7 @@ Ninguna técnica identifica una causa con datos observacionales sin supuestos. L
 | RCD tabular (R62) | Detecta confusión con LiNGAM repetido | Maeda y Shimizu 2020 | ⏳ P2 |
 | ANM no lineal | Modelos de ruido aditivo: pueden orientar relaciones no lineales cuando la representación y la independencia del ruido cumplen los supuestos. No cubren cualquier no linealidad ni cualquier confusión | Hoyer et al. 2008; Peters et al. 2014 (JMLR) | 💡 vuelta 9; validar focalmente |
 
-## 5. Eje C: confusores ocultos
+### A5. Eje C: confusores ocultos
 
 | Método | Teoría y supuestos | Referencia | Código | Estado |
 |---|---|---|---|---|
@@ -110,7 +533,7 @@ Ninguna técnica identifica una causa con datos observacionales sin supuestos. L
 | **R73**: tétradas, CD-NOD y frecuencias mixtas | Tétradas: latentes de ≥ 4 indicadores. CD-NOD: cambios de distribución independientes entre mecanismos. Frecuencias mixtas: series mensuales con trimestrales | Silva et al. 2006; Huang et al. 2020; Gong et al. 2015 | — | ⏳ P2 |
 | Diferencias en diferencias (parche) | Tendencias paralelas entre tratadas y control; evento con fecha | Card y Krueger 1994; Abadie et al. 2010 (control sintético) | — | 💡 baja prioridad |
 
-## 6. Diagnósticos de cada relación (columna `supuestos`)
+### A6. Diagnósticos de cada relación (columna `supuestos`)
 
 | Supuesto | Prueba | Referencia | Estado |
 |---|---|---|---|
@@ -124,7 +547,7 @@ Ninguna técnica identifica una causa con datos observacionales sin supuestos. L
 | **Compuerta de la clase 1** (§8.5-1) | Un aviso o una falla baja la fila: a la clase 4 si amenaza la dependencia misma (ruido blanco, estacionariedad, selección); si no, a la 3 | — | ✅ |
 | **Alternativas de la clase 2** (§8.5-3) | Si hay no linealidad o un cambio de mecanismo, la señal «factor común» no basta | — | ✅ |
 
-## 7. Sensibilidad y «qué medir»
+### A7. Sensibilidad y «qué medir»
 
 | Método | Teoría | Referencia | Código | Estado |
 |---|---|---|---|---|
@@ -134,7 +557,7 @@ Ninguna técnica identifica una causa con datos observacionales sin supuestos. L
 | Mapa de identificabilidad (R66) | Qué fuentes F1–F9 están disponibles en estos datos y por qué | Inclán y Tiao 1994 (quiebres) | `idmap.py` | ✅ |
 | Resumen global de «qué datos faltan» | Agrega planes por relación y prioriza variables, observaciones, entornos, unidades de panel o intervenciones de investigación según beneficio compartido, incertidumbre, coste y número de relaciones beneficiadas. No debe limitarse a sumar rankings locales ni recomendar intervenciones sin diseño y revisión humana | — | — | 💡 propuesta prioritaria |
 
-## 8. Validación (bancos)
+### A8. Validación (bancos)
 
 | Pieza | Teoría | Referencia | Estado |
 |---|---|---|---|
@@ -164,7 +587,7 @@ Ninguna técnica identifica una causa con datos observacionales sin supuestos. L
 
 ---
 
-## 9. Temas para investigar (huecos posibles)
+### A9. Temas para investigar (huecos posibles)
 
 Estos temas describen huecos o extensiones. Algunos ya están representados por propuestas N01–N27 en §10; la lista no implica que todos deban convertirse en módulos centrales.
 
@@ -187,7 +610,7 @@ Estos temas describen huecos o extensiones. Algunos ya están representados por 
 - **Mediación causal:** N26, posible extensión posterior para separar efectos directos e indirectos, solo cuando exista un estimando de mediación y supuestos adicionales defendibles.
 - **Tiempo continuo/irregular:** N27, solo si el proyecto recibe observaciones con marcas de tiempo irregulares o procesos de eventos; los modelos de tiempo continuo dependen del tipo de variable (p. ej., CTBN para estados finitos) y no son una sustitución universal de PCMCI.
 
-## 10. Ampliaciones propuestas y cómo validarlas
+### A10. Ampliaciones propuestas y cómo validarlas
 
 Esta sección reúne propuestas que pueden someterse a pruebas. **Proponer no equivale a validar**: cada pieza empieza como `💡 propuesta` o `⏳ pendiente`, y solo pasa a `✅ en uso` después de superar criterios predefinidos en bancos independientes. Los resultados negativos también cuentan como resultado útil: pueden justificar limitar el método a ciertos escenarios o descartarlo.
 
@@ -223,7 +646,7 @@ Las propuestas nuevas usan identificadores locales `N01–N27`; no sustituyen ni
 | **N26. Mediación causal** | Separar efectos directos e indirectos de una exposición a través de un mediador, definiendo con precisión el estimando (natural, interventional o controlled) | DGP con mediador observado/no observado, confusión exposición–mediador, exposición–resultado y mediador–resultado; incluir confusores mediador–resultado afectados por exposición; evaluar sesgo, cobertura y sensibilidad | Módulo opcional de estimación, no de descubrimiento de aristas. Exigir orden temporal y supuestos de confusión propios del estimando; los efectos naturales requieren supuestos especialmente fuertes. Si no se sostienen, abstenerse o cambiar a un estimando interventional defendible |
 | **N27. Modelos de tiempo continuo / muestreo irregular** | Evaluar si la discretización regular actual pierde información de tiempos de transición, eventos o rezagos cuando las observaciones llegan irregularmente | Crear DGP de estados finitos (CTBN), procesos de eventos y, por separado, variables continuas en tiempo continuo; comparar con discretización/interpolación y modelos regulares; variar frecuencia, intervalos faltantes y error en marcas de tiempo | Mantenerlo como módulo de investigación condicionado al tipo de dato. CTBN aplica a procesos de estados finitos; procesos puntuales o modelos de estado continuo requieren familias distintas. No tratar un CTBN como DAG acíclico ni atribuir causalidad estructural sin supuestos de identificación específicos |
 
-### 10.1 Correcciones metodológicas y salvaguardas
+#### A10.1 Correcciones metodológicas y salvaguardas
 
 1. **Consenso condicionado por supuestos.** PCMCI, LiNGAM y FCI no son votos intercambiables. Registrar la aplicabilidad de cada método y mantener sus resultados separados. Una ausencia de consenso puede significar que el caso está fuera del alcance de uno o más métodos.
 2. **CPSS no reemplaza automáticamente el bootstrap por bloques.** Las garantías clásicas dependen de condiciones del diseño de selección y de la estructura de los datos. La dependencia temporal exige justificar la adaptación o validar empíricamente una versión por bloques.
@@ -252,7 +675,7 @@ Las propuestas nuevas usan identificadores locales `N01–N27`; no sustituyen ni
 25. **Mediación exige supuestos distintos del efecto total.** La aleatorización de la exposición no elimina por sí sola la confusión mediador–resultado. Registrar confusores de exposición–mediador, exposición–resultado y mediador–resultado, así como confusores del mediador–resultado afectados por la exposición; definir si se estima efecto natural, interventional o controlado.
 26. **Tiempo continuo no es una única familia de modelos.** CTBN se dirige a variables de estados finitos; eventos puntuales y variables continuas necesitan modelos y supuestos diferentes. El modelo de transición probabilística no se convierte automáticamente en un modelo causal identificado.
 
-### 10.2 Separación arquitectónica recomendada
+#### A10.2 Separación arquitectónica recomendada
 
 Las nuevas capacidades deben añadirse como módulos separados y conectados por contratos explícitos, no como una única votación de algoritmos:
 
@@ -265,7 +688,7 @@ Las nuevas capacidades deben añadirse como módulos separados y conectados por 
 
 Cada módulo debe declarar entradas, salida tipada, supuestos, población objetivo, estimando, presupuesto y motivos de abstención. La salida `no evaluable` es preferible a fabricar una clasificación cuando falta el diseño necesario.
 
-### 10.3 Referencias iniciales para las propuestas N09–N27
+#### A10.3 Referencias iniciales para las propuestas N09–N27
 
 - Gerhardus, A. y Runge, J. (2020). *High-recall causal discovery for autocorrelated time series with latent confounders*. NeurIPS 2020 (LPCMCI).
 - Günther, W., Ninad, U. y Runge, J. (2023). *Causal Discovery for Time Series from Multiple Datasets with Latent Contexts*. UAI 2023 (J-PCMCI+).
@@ -285,13 +708,13 @@ Cada módulo debe declarar entradas, salida tipada, supuestos, población objeti
 - Imai, K., Keele, L. y Tingley, D. (2010). *A General Approach to Causal Mediation Analysis*.
 - Nodelman, U., Shelton, C. R. y Koller, D. (2002). *Continuous Time Bayesian Networks*.
 
-### 10.4 Criterios comunes para todos los métodos nuevos
+#### A10.4 Criterios comunes para todos los métodos nuevos
 
 Antes de programar una propuesta, definir: (a) estimando o decisión que pretende mejorar; (b) supuestos y escenarios donde debería funcionar; (c) escenarios donde se espera que falle; (d) línea base; (e) métricas primarias y secundarias; (f) presupuesto computacional; y (g) criterio de aceptación/rechazo. Separar escenarios de desarrollo y evaluación final para evitar ajustar el método al mismo banco usado para declararlo exitoso.
 
 Como mínimo, los bancos deben incluir nulas conocidas para estimar falsos positivos, mecanismos causales conocidos para medir recall, confusores observados y latentes, cambios de régimen, diferentes tamaños muestrales, dependencias temporales y condiciones de ruido relevantes. Para módulos de identificación/estimación deben incluir además grafos y estimandos conocidos, solapamiento, selección, pérdida de seguimiento, heterogeneidad y, cuando corresponda, intervenciones o interferencia. Reportar resultados desglosados, no solo un promedio global. Las evaluaciones finales deben reservar DGP/semillas/escenarios que no se usaron para desarrollar ni ajustar el método.
 
-## 11. Orden de ejecución recomendado
+### A11. Orden de ejecución recomendado
 
 El orden propuesto separa el cierre del núcleo actual de los experimentos y de las extensiones que necesitan datos/diseños especiales. No es una obligación de implementar todo; cada etapa tiene una compuerta de decisión.
 
@@ -305,7 +728,7 @@ El orden propuesto separa el cierre del núcleo actual de los experimentos y de 
 8. **Diseños específicos:** N24 (DiD/event study, control sintético y RD) solo para conjuntos con diseño cuasi-experimental identificable. Mantener diferencias en diferencias y R73 como extensiones especializadas, no como pruebas universales.
 9. **Alcance posterior:** N21 (cotas/identificación parcial) en paralelo con N20 si los grafos ambiguos son frecuentes; N26 (mediación) y N27 (tiempo continuo/irregular) solo si esos estimandos y tipos de datos aparecen en el uso real. Después investigar causalidad espectral y frecuencias mixtas según necesidades y coste.
 
-### 11.1 Compuerta de decisión por propuesta
+#### A11.1 Compuerta de decisión por propuesta
 
 Para cada Nxx, registrar una decisión versionada:
 - **Implementar en núcleo:** aporta mejora reproducible, tiene supuestos verificables/declarables, coste aceptable y supera bancos independientes.
@@ -316,3 +739,10 @@ Para cada Nxx, registrar una decisión versionada:
 Un resultado negativo no es fracaso: delimita el dominio donde el método no debe usarse. No se deben rebajar umbrales después de ver el banco final ni seleccionar la versión que más favorezca H10′ sin informar el coste en recall y errores de otras clases.
 
 Este orden es una propuesta de trabajo, no una afirmación de que los métodos nuevos ya estén validados ni de que deban entrar todos en producción.
+
+
+## 14. Nota final de gobernanza metodológica
+
+Este documento es una cartera y especificación de validación, no una certificación de que cada técnica sea correcta para cada dataset. El modo principal debe seguir funcionando sin que el usuario declare tratamiento, resultado o hipótesis de dominio. Los metadatos temporales/de panel/intervención pueden mejorar la elección de métodos, pero deben quedar registrados como metadatos y nunca inferirse con certeza cuando son ambiguos.
+
+El criterio de éxito de `causal_pipeline` no es producir el grafo más denso ni el más dirigido. Es producir el conjunto más informativo de estructuras candidatas que pueda defenderse con los datos disponibles, identificar dónde los métodos fallan, controlar falsos descubrimientos y abstenerse de inventar flechas.
