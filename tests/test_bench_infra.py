@@ -236,3 +236,15 @@ def test_source_job_keeps_existing_edges(monkeypatch):
     res, edges, err = level_h2._source_job("HX")
     assert err is None and edges == [{"case": "new"}]
     assert level_h.EDGES == [{"case": "prev"}]
+
+
+def test_hh_generators_it102():
+    """IT10-2: Z0 es causa de X1…X9 (HH1) o de X1…X6 (HH2); W es reproducible por semilla."""
+    import numpy as np
+    from causal_pipeline.benchmarks import hgen, level_h2
+    df, W = hgen.hetero_common(3)
+    assert df.shape == (1000, 10) and (W[0, 1:] != 0).all() and int((W[1:, 1:] != 0).sum()) == 4
+    df2, W2 = hgen.nonlin_common(3)
+    assert (W2[0, 1:7] != 0).all() and (W2[0, 7:] == 0).all() and int((W2[1:, 1:] != 0).sum()) == 3
+    assert np.array_equal(W, hgen.hetero_common(3)[1])
+    assert "HH1" in level_h2.CASES and "HH1" not in level_h2.H2_SOURCES  # no entran en H10′

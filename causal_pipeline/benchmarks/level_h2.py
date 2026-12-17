@@ -70,6 +70,10 @@ def _job(spec):
         df = hgen.factor_var(s, k=10)[0]
     elif kind == "HF2":
         df = hgen.hub_var(s, lag=kw.pop("hub_lag"))[0]
+    elif kind == "HH1":
+        df = hgen.hetero_common(s)[0]
+    elif kind == "HH2":
+        df = hgen.nonlin_common(s)[0]
     elif kind == "HN2":
         df = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + s)[0]
     elif kind == "HR1":
@@ -146,9 +150,14 @@ def _specs_HR1(n):
     return [("HR1", s, dict(seed=0, **kw)) for s in range(n) for kw in HR1_CONFIGS.values()]
 
 
+def _specs_HH(kind):
+    return lambda n: [(kind, s, dict(mode="tabular", seed=s, large=False)) for s in range(n)]
+
+
 HN2_PAIR_KINDS = ("causa", "confusor", "causa_confusor")
 SPEC_BUILDERS: dict[str, Callable] = {"HF1": _specs_HF1, "HF2": _specs_HF2, "HF3": _specs_HF3,
-                                      "HN2": _specs_HN2, "HR1": _specs_HR1}
+                                      "HN2": _specs_HN2, "HR1": _specs_HR1,
+                                      "HH1": _specs_HH("HH1"), "HH2": _specs_HH("HH2")}
 
 
 def _task(t):
@@ -334,6 +343,57 @@ def case_HR1(n_seeds=2):
 
 
 # ── Casos que dependen de requisitos P1 ─────────────────
+
+# ── HH1 / HH2 (IT10-2): heterocedasticidad y confusión no lineal observada ──
+# Informativos: sus aristas NO entran en H10′ (van a EDGES_INFO, no a EDGES2).
+EDGES_INFO: list[dict] = []
+
+
+def _info(case, metric, value, n_seeds, notes):
+    return CaseResult("H2", case, metric, float(value), float("nan"), "", False, n_seeds, p0=False,
+                      status_override="INFO", notes=notes)
+
+
+def _case_HH(case, gen, n_seeds, what):
+    outs = _pmap(SPEC_BUILDERS[case](n_seeds))
+    null13, tp13, n13, n_true, found = 0, 0, 0, 0, 0
+    n_null = 0
+    for s, (h, _) in enumerate(outs):
+        df, W = gen(s)
+        ix = {c: i for i, c in enumerate(df.columns)}
+        n_true += int((W != 0).sum())
+        for r in h.to_dict("records"):
+            a, b = ix[r["source"]], ix[r["target"]]
+            adj = W[a, b] != 0 or W[b, a] != 0
+            corr = W[a, b] != 0
+            in13 = int(r["clase"]) in (1, 3)
+            EDGES_INFO.append({"case": case, "clase": int(r["clase"]), "correct": bool(corr),
+                               "exists": bool(adj), "latent": False, "source": r["source"],
+                               "target": r["target"], "lag": int(r["lag"]),
+                               "subestado_clase5": str(r.get("subestado_clase5", "") or "")})
+            n_null += int(not adj)
+            null13 += int(in13 and not adj)
+            n13 += int(in13)
+            tp13 += int(in13 and corr)
+            found += int(in13 and corr)
+    p = df.shape[1]
+    pairs = n_seeds * (p * (p - 1) // 2) - n_true
+    note = (f"{what}. INFO, sin piso (agregar uno es decisión de Luis). Pares nulos (no "
+            f"adyacentes en la verdad) = {pairs}; filas en clases 1/3 = {n13}; candidatas nulas = {n_null}")
+    return [_info(case, "null_pairs_frac_class13", null13 / max(pairs, 1), n_seeds, note),
+            _info(case, "precision_class13", tp13 / n13 if n13 else float("nan"), n_seeds, note),
+            _info(case, "recall_class13", found / max(n_true, 1), n_seeds, note)]
+
+
+def case_HH1(n_seeds=5):
+    return _case_HH("HH1", hgen.hetero_common, n_seeds,
+                    "Heterocedasticidad: Z0 causa común con errores de escala exp(0.8·Z0)")
+
+
+def case_HH2(n_seeds=5):
+    return _case_HH("HH2", hgen.nonlin_common, n_seeds,
+                    "Confusión no lineal observada: X1…X6 dependen de Z0 y Z0²")
+
 
 def _skip(case, req, why):
     def fn(n_seeds=5):
@@ -542,6 +602,7 @@ CASES: dict[str, Callable[..., list[CaseResult]]] = {
     "HB2": _skip("HB2", "R69", "quiebres como entornos (prueba focal y TOST)"),
     "HP1": _skip("HP1", "R70", "panel como entornos (unit_col)"),
     "HA1": _skip("HA1", "R71", "anclas exógenas declaradas (domains con exogeno=True)"),
+    "HH1": case_HH1, "HH2": case_HH2,
     "H10p": case_H10p,
 }
 DEFAULT_SEEDS = {"HR1": 2, "H10p": 1}

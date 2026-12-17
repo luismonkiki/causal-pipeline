@@ -456,3 +456,48 @@ def gauss_pair(seed, kind, n=1000, beta=0.6, gamma=0.8, noise="gauss"):
     x = e(n) + (gamma * L if kind != "causa" else 0.0)
     y = e(n) + (beta * x if kind != "confusor" else 0.0) + (gamma * L if kind != "causa" else 0.0)
     return pd.DataFrame({"x": x, "y": y}), kind != "confusor"
+
+
+def _common_driver_frame(seed, kind, n=1000, p=10):
+    """IT10-2. ``kind="hetero"`` (HH1): Z0 observada es causa común de X1…X9, con errores de
+    escala exp(0.8·Z0), y hay 4 aristas lineales entre las X. ``kind="nolin"`` (HH2): X1…X6
+    dependen de Z0 y de Z0² − 1, X7…X9 no dependen de Z0, y hay 3 aristas lineales entre las X.
+    Devuelve (df, W) con W[i, j] ≠ 0 ⇒ i → j (incluye las aristas desde Z0)."""
+    rng = np.random.default_rng(seed + (50_000 if kind == "hetero" else 60_000))
+    W = np.zeros((p, p))
+    z = rng.standard_normal(n)
+    X = np.zeros((n, p))
+    X[:, 0] = z
+    k_edges = 4 if kind == "hetero" else 3
+    xs = np.arange(1, p)
+    pairs = [(int(a), int(b)) for i, a in enumerate(xs) for b in xs[i + 1:]]
+    sel = rng.choice(len(pairs), size=k_edges, replace=False)
+    edges = sorted(pairs[i] for i in sel)
+    for j in xs:
+        e = rng.standard_normal(n)
+        if kind == "hetero":
+            a = rng.uniform(0.5, 1.5) * rng.choice([-1, 1])
+            X[:, j] = a * z + np.exp(0.8 * z) * e
+            W[0, j] = a
+        elif j <= 6:
+            b = rng.uniform(0.3, 0.8) * rng.choice([-1, 1])
+            c = rng.uniform(0.7, 1.2) * rng.choice([-1, 1])
+            X[:, j] = b * z + c * (z ** 2 - 1) + e
+            W[0, j] = b if b != 0 else c
+        else:
+            X[:, j] = e
+        for (i, jj) in edges:
+            if jj == j:
+                w = rng.uniform(0.5, 1.0) * rng.choice([-1, 1])
+                X[:, j] += w * X[:, i]
+                W[i, j] = w
+    cols = ["Z0"] + [f"X{j}" for j in xs]
+    return pd.DataFrame(X, columns=cols), W
+
+
+def hetero_common(seed):
+    return _common_driver_frame(seed, "hetero")
+
+
+def nonlin_common(seed):
+    return _common_driver_frame(seed, "nolin")

@@ -702,3 +702,8 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - `unstable_mechanism` (`invariance_status = no_invariante`, caso H9).
   - `designs_disagree`: la intersección-unión no replica, pero el diseño 1 solo sí, con el mismo BY. En HN2_scm30, el diseño 2 (Z₂ = pa_D(s), casi siempre ∅) apunta en la población a otra cantidad (21/23 confirmados). Aun así filtra un 58% de filas falsas, y por eso se conserva.
   - Nuevas columnas internas: `_p_d1`, `_p_d1_factores` e `_iu_disagree`. Esquema `hyp-2.3`.
+- **IT10-2.** Casos H2 nuevos e informativos:
+  - HH1 (`hgen.hetero_common`): heterocedasticidad.
+  - HH2 (`hgen.nonlin_common`): confusión no lineal observada.
+
+  Sus aristas van a `EDGES_INFO` y no entran en H10′; no tienen piso hasta que Luis decida. Hallazgo: casi no pasan pares nulos, pero hay muchas direcciones invertidas en las clases 1/3. En HH2 vienen de v-estructuras falsas; en HH1, de LiNGAM con ruido heterocedástico.
