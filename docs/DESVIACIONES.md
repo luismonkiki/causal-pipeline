@@ -711,3 +711,7 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - No cumplió el criterio fijado: las invertidas de HH1 en las clases 1/3 pasaron de 12 a 11, con piso ≤ 6.
   - La orientación por v-estructuras con Fisher z, mal calibrado bajo heterocedasticidad, invierte las mismas aristas. El trabajo pasa a IT10-3b.
   - Decisión de Luis: HH1 y HH2 siguen INFO hasta cerrar IT10-3a/3b; después entran a H10′.
+- **IT10-3b (experimento 6, NO integrado; rama `exp-it10-3b`).** PC robusto con GCM (`gcm_white`, registrado en causal-learn) en D: la base `cpdag` exige su misma orientación, y la guardia de LiNGAM cae a ella.
+  - HH1 invertidas 12 → 5 y H10′ 0.909 → 0.952.
+  - No cumple el criterio: HH2 erróneas 21, con piso ≤ 13, y recall de HH1 6, con piso ≥ 12.
+  - El siguiente paso es el experimento 7, con semillas nuevas (ver `informe_10.md`).
