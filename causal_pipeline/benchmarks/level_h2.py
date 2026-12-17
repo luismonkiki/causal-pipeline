@@ -35,7 +35,9 @@ logger = logging.getLogger("causal_pipeline.benchmarks")
 
 N_BOOT_H2 = 20
 N_BOOT_H2_LARGE = 5           # p ≥ 30 (presupuesto de ~25 min con 2 núcleos; ver DESVIACIONES)
-WORKERS = int(os.environ.get("CAUSAL_H2_WORKERS", "2"))
+# IT9-0: por defecto, 3/4 de los núcleos lógicos (cada corrida usa casi siempre un solo hilo).
+# El número de procesos no cambia los resultados (verificado con 2 y 6 en la 8b).
+WORKERS = int(os.environ.get("CAUSAL_H2_WORKERS", str(max(2, (3 * (os.cpu_count() or 4)) // 4))))
 H10P_MIN_CLASS1 = 5
 EDGES2: list[dict] = []       # registros por arista de los casos H2 (clase, correcta, latente)
 FAST = dict(latent_check=False, split_halves=False)
@@ -57,7 +59,13 @@ def _gh(df, large=False, **kw):
 def _job(spec):
     """Una corrida (en un proceso aparte): genera los datos y devuelve (h, factores_comunes)."""
     kind, s, kw = spec
-    if kind == "HF1":
+    kw = dict(kw)
+    large = kw.pop("large", True)
+    if kind == "HF3":
+        df = hgen.var_hidden(s, noise="gauss")[0]
+    elif kind == "HN2p":
+        df = hgen.gauss_pair(s, kw.pop("pair_kind"))[0]
+    elif kind == "HF1":
         df = hgen.factor_var(s, k=10)[0]
     elif kind == "HF2":
         df = hgen.hub_var(s, lag=kw.pop("hub_lag"))[0]
@@ -71,7 +79,7 @@ def _job(spec):
         kw["domains"] = hgen.REAL32_DOMAINS
     else:
         raise ValueError(kind)
-    r = _gh(df, large=True, **kw)
+    r = _gh(df, large=large, **kw)
     return r.hypotheses, r.factores_comunes()
 
 
@@ -153,9 +161,10 @@ def case_HF2(n_seeds=5, lag=1):
 
 def case_HF3(n_seeds=5):
     cls1, plan_ok, found = [], 0, 0
+    outs = _pmap([("HF3", s, dict(mode="timeseries", seed=s, large=False)) for s in range(n_seeds)])
     for s in range(n_seeds):
         df, links, (a, b) = hgen.var_hidden(s, noise="gauss")
-        h = _gh(df, mode="timeseries", seed=s).hypotheses
+        h = outs[s][0]
         names = list(df.columns)
         ix = {n: i for i, n in enumerate(names)}
         corr = [(ix[x], ix[y], int(l)) in links for x, y, l in zip(h.source, h.target, h.lag)]
@@ -183,11 +192,16 @@ def case_HF3(n_seeds=5):
 
 def case_HN2(n_seeds=5):
     conf1, cause1 = [], []
-    outs = _pmap([("HN2", s, dict(mode="tabular", seed=s)) for s in range(n_seeds)])
+    kinds = ("causa", "confusor", "causa_confusor")
+    specs = [("HN2", s, dict(mode="tabular", seed=s)) for s in range(n_seeds)]
+    specs += [("HN2p", s, dict(mode="tabular", seed=s, large=False, pair_kind=k))
+              for s in range(n_seeds) for k in kinds]
+    allout = _pmap(specs)
+    outs, pairs = allout[:n_seeds], allout[n_seeds:]
     for s in range(n_seeds):
-        for kind in ("causa", "confusor", "causa_confusor"):
+        for ki, kind in enumerate(kinds):
             df, causal = hgen.gauss_pair(s, kind)
-            h = _gh(df, mode="tabular", seed=s).hypotheses
+            h = pairs[s * len(kinds) + ki][0]
             corr = [causal and a == "x" and b == "y" for a, b in zip(h.source, h.target)]
             lat = [not causal] * len(h)
             _rec(f"HN2_{kind}", h, corr, lat,
@@ -275,18 +289,45 @@ def mark_source(name: str, results=None, exc: BaseException | None = None) -> No
     SOURCE_STATUS[name] = "error" if bad else "ok"
 
 
+def _source_job(k: str):
+    """Un caso de H en un proceso aparte: (resultados, aristas registradas, error o None)."""
+    level_h.EDGES.clear()
+    try:
+        res = level_h.CASES[k](level_h.DEFAULT_SEEDS.get(k, 5))
+        return res, list(level_h.EDGES), None
+    except Exception as exc:  # se reporta como fuente fallida (H10′ NO EVALUABLE)
+        return None, list(level_h.EDGES), f"{type(exc).__name__}: {exc}"
+
+
+def _pmap_sources(keys):
+    if not keys:
+        return []
+    if WORKERS <= 1 or len(keys) <= 1:
+        return [_source_job(k) for k in keys]
+    with ProcessPoolExecutor(max_workers=min(WORKERS, len(keys)), mp_context=get_context("spawn")) as ex:
+        return list(ex.map(_source_job, keys))
+
+
 def _collect_sources() -> tuple[list[dict], list[str]]:
     """Aristas con clase de los casos de origen y la lista de casos que fallaron.
 
     Corre los casos de origen que no corrieron en este proceso. Un caso que lanza una excepción
     o deja filas ERROR queda en la lista de problemas: H10′ será NO EVALUABLE."""
-    for k in H_SOURCES + H2_SOURCES:
+    # IT9-0: los casos de H que faltan corren en procesos aparte; cada uno devuelve sus aristas y
+    # se juntan en el orden fijo de H_SOURCES (el resultado no depende del número de procesos).
+    miss_h = [k for k in H_SOURCES if k not in SOURCE_STATUS]
+    for k, (res, edges, exc) in zip(miss_h, _pmap_sources(miss_h)):
+        level_h.EDGES.extend(edges)
+        if exc is not None:
+            logger.warning("H10′: %s falló: %s", k, exc)
+            mark_source(k, exc=RuntimeError(exc))
+        else:
+            mark_source(k, res)
+    for k in H2_SOURCES:
         if k in SOURCE_STATUS:
             continue
-        fn, seeds = ((level_h.CASES[k], level_h.DEFAULT_SEEDS.get(k, 5)) if k in H_SOURCES
-                     else (CASES[k], DEFAULT_SEEDS.get(k, 5)))
         try:
-            mark_source(k, fn(seeds))
+            mark_source(k, CASES[k](DEFAULT_SEEDS.get(k, 5)))
         except Exception as exc:
             logger.warning("H10′: %s falló: %s", k, exc)
             mark_source(k, exc=exc)
