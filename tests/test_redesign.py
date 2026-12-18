@@ -1301,6 +1301,31 @@ def test_y_witness_conditions_on_other_parents_it106c():
     assert hits / 20 <= 0.1
 
 
+def test_y_witness_var_innovations_it108():
+    """IT10-8: en series, el testigo Y sobre las innovaciones del VAR(1) ve w1 → s ← w2, s → t
+    contemporáneos, y casi nunca lo ve con s ← L → t (L latente AR(0.8)); 20 semillas."""
+    from causal_pipeline import factors as fac
+    pos = neg = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        n, a = 1500, 0.4
+        E = rng.laplace(size=(n, 4))
+        eL = rng.standard_t(5, size=n)
+        X, Y = np.zeros((n, 4)), np.zeros((n, 4))
+        L = 0.0
+        for k in range(1, n):
+            w1, w2 = a * X[k - 1, 0] + E[k, 0], a * X[k - 1, 1] + E[k, 1]
+            sv = a * X[k - 1, 2] + w1 + w2 + E[k, 2]
+            X[k] = [w1, w2, sv, a * X[k - 1, 3] + sv + E[k, 3]]
+            L = 0.8 * L + eL[k]
+            sy = a * Y[k - 1, 2] + w1 + w2 + L + E[k, 2]
+            Y[k] = [w1, w2, sy, a * Y[k - 1, 3] + 1.2 * L + E[k, 3]]
+        pos += hyp.YWitness(fac.var_innovations(X, 1)).has_witness(2, 3, [])
+        neg += hyp.YWitness(fac.var_innovations(Y, 1)).has_witness(2, 3, [])
+    assert pos / 20 >= 0.5
+    assert neg / 20 <= 0.1
+
+
 def test_class1_q_threshold_it107():
     """IT10-7: en ``_axes``, una fila de la clase 1 con q_BY entre q/5 y q baja a la clase 3."""
     from types import SimpleNamespace

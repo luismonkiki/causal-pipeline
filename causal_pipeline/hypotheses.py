@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.4"  # IT10-7 (umbral de la clase 1); IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
+HYP_SCHEMA_VERSION = "hyp-2.5"  # IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -701,8 +701,6 @@ def generate_hypotheses(
     # D con la MISMA transformación (para el signo esperado y la etapa E2)
     Xd = _prepare_confirm(D, res, mode).to_numpy(dtype=float)
 
-    # ── IT10-6: testigo de estructura Y en D (solo tabular) ──
-    ywit = YWitness(Xd) if mode == "tabular" else None
 
     # ── E2 (R65): factores pervasivos en D ──────────────
     tau_var = max(1, tau_max)
@@ -711,6 +709,15 @@ def generate_hypotheses(
         fm = _factors.estimate_factors(Xd, names, tau_var, timeseries=(mode == "timeseries"))
     U_D = _factors.var_innovations(Xd, tau_var) if mode == "timeseries" else None
     R_innov = np.corrcoef(U_D, rowvar=False) if U_D is not None and len(U_D) > 3 else None
+    # ── IT10-6: testigo de estructura Y en D. Tabular: sobre los datos. IT10-8, series: sobre
+    # las innovaciones del VAR(τ) en D, que siguen el SEM contemporáneo (Swanson y Granger 1997;
+    # Hyvärinen et al. 2010; Moneta et al. 2013). Solo se usa en filas con rezago 0.
+    if mode == "tabular":
+        ywit = YWitness(Xd)
+    elif U_D is not None and len(U_D) > 3:
+        ywit = YWitness(U_D)
+    else:
+        ywit = None
     # ── E0 (R66): mapa de identificabilidad (descriptivo; muestra completa transformada) ──
     Xall_df = _prepare_confirm(data, res, mode)
     Xall = Xall_df.to_numpy(dtype=float)
@@ -854,7 +861,7 @@ def generate_hypotheses(
         row["direction_basis"] = direction_basis(r.edge_type, lag, r.prior_status, r.flags,
                                                  getattr(r, "algorithms", ""), la)
         row.update(_axis_inputs(Xc, Xd, fm, names, s, t, lag, parents, mode, tau_max))
-        # IT10-6: testigo Y (solo tabular, rezago 0, con base de dirección); se usa en el eje C.
+        # IT10-6/IT10-8: testigo Y (rezago 0, con base de dirección); se usa en el eje C.
         row["_y_witness"] = np.nan
         if ywit is not None and lag == 0 and row["direction_basis"] != "ninguna":
             z1 = [v for v, l in parents.get(t, set()) if l == 0 and v != s]
