@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.4"  # IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
+HYP_SCHEMA_VERSION = "hyp-2.4"  # IT10-7 (umbral de la clase 1); IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -78,7 +78,7 @@ PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
 # puesto dentro de su clase, sin cambiar la clase.
 INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posible",
               "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local",
-              "sin_solapamiento_factores", "sin_testigo_y")
+              "sin_solapamiento_factores", "sin_testigo_y", "evidencia_clase1_insuficiente")
 # Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
 ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
                   "estacionalidad_comun": "estacional"}
@@ -1081,6 +1081,7 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
     return out
 
 
+CLASS1_Q_DIV = 5     # IT10-7: la clase 1 exige q_BY ≤ q_level/5 (0.01 por defecto)
 Y_ALPHA_DEP = 0.01    # IT10-6: rechazos del testigo Y (Bonferroni sobre los candidatos w)
 Y_P_INDEP = 0.20      # IT10-6: aceptación de independencia (estricta: p > 0.20)
 
@@ -1499,6 +1500,14 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
                 C[i] = c[:-1] + f";alternativa={'+'.join(alt)}]"
     H["eje_C"] = C
     H["clase"] = [edge_class(a, b, c) for a, b, c in zip(H.eje_A, H.eje_B, H.eje_C)]
+    # IT10-7: la clase 1 exige q_BY ≤ q_level/CLASS1_Q_DIV (FDR propia de la clase 1 ≤ q/5).
+    weak = (H["clase"].to_numpy() == 1) & ~(H["dep_q"].to_numpy(dtype=float) <= q_level / CLASS1_Q_DIV)
+    for i in np.flatnonzero(weak):
+        H.iat[i, H.columns.get_loc("clase")] = 3
+        fl = str(H["flags"].iloc[i] or "")
+        fl = "" if fl == "nan" else fl
+        tag = "evidencia_clase1_insuficiente"
+        H.iat[i, H.columns.get_loc("flags")] = f"{fl};{tag}" if fl else tag
     H["clase_label"] = [CLASS_LABELS[c] for c in H.clase]
     return H
 

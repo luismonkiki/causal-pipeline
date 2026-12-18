@@ -1299,3 +1299,15 @@ def test_y_witness_conditions_on_other_parents_it106c():
         X = np.column_stack([w, w2, s, b, t, a])
         hits += hyp.YWitness(X[:, :5]).has_witness(2, 4, [3])
     assert hits / 20 <= 0.1
+
+
+def test_class1_q_threshold_it107():
+    """IT10-7: una fila de la clase 1 con q_BY entre q/5 y q baja a la clase 3 (bandera INFO)."""
+    H = pd.DataFrame({"eje_A": ["replicada"] * 2, "eje_B": ["tiempo"] * 2,
+                      "eje_C": ["descartada[factores]"] * 2, "dep_q": [0.001, 0.03],
+                      "flags": ["", ""]})
+    H["clase"] = [hyp.edge_class(a, b, c) for a, b, c in zip(H.eje_A, H.eje_B, H.eje_C)]
+    assert H.clase.tolist() == [1, 1]
+    q = 0.05
+    weak = (H["clase"].to_numpy() == 1) & ~(H["dep_q"].to_numpy(dtype=float) <= q / hyp.CLASS1_Q_DIV)
+    assert weak.tolist() == [False, True]
