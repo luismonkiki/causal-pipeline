@@ -241,7 +241,7 @@ def test_dml_integration_and_ts_error():
 def test_outputs_and_schema(tmp_path):
     r = generate_hypotheses(_pair(600), **FAST)
     assert list(r.hypotheses.columns) == hyp.HYP_COLUMNS
-    assert r.hypotheses.attrs["schema_version"] == "hyp-2.7"
+    assert r.hypotheses.attrs["schema_version"] == "hyp-2.8"
     r.to_csv(tmp_path / "h.csv"); r.to_json(tmp_path / "h.json")
     assert len(pd.read_csv(tmp_path / "h.csv")) == len(r.hypotheses)
     assert "NO es probabilidad" in r.summary()

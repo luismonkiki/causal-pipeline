@@ -1397,3 +1397,35 @@ def test_nonlinear_gcm_it1011():
     assert nl1 >= 0.8
     x, y, _ = _sim_nl_conf(0, 0.3)
     assert nonlinear_gcm_p(x, y, None) == pytest.approx(gcm_p(x, y, None))
+
+
+def test_collider_free_designs_it1012():
+    """IT10-12: Z = {z, c} con c = x + y + e colisionador y z confusor observado. El diseño Z∖{c}
+    separa el par nulo; con una arista verdadera todos los diseños rechazan.
+    Pisos fijados antes de medir: nulo ≤ 0.15, verdadera ≥ 0.8 (medido: 1/20 y 20/20)."""
+    from causal_pipeline.hypotheses import EdgeDesign, collider_free_designs, gcm_p, robust_z_p
+
+    def sim(r, eff):
+        rng = np.random.default_rng(2000 + r)
+        n = 500
+        z = rng.standard_normal(n)
+        x = z + rng.standard_normal(n)
+        y = z + eff * x + rng.standard_normal(n)
+        c = x + y + rng.standard_normal(n)
+        return np.column_stack([x, y, z, c])
+
+    adj = {0: {1, 2, 3}, 1: {0, 2, 3}, 2: {0, 1}, 3: {0, 1}}
+    d = [EdgeDesign(1, (0, 0), [(2, 0), (3, 0)])]
+    red = collider_free_designs(d, 0, 1, adj)
+    assert sorted(tuple(r.z) for r in red) == [((2, 0),), ((3, 0),)]
+
+    def rate(eff):
+        k = 0
+        for r in range(20):
+            X = sim(r, eff)
+            y, x, Z, _ = d[0].build(X)
+            k += gcm_p(x, y, Z) < 0.05 and max(robust_z_p(X, d, True), robust_z_p(X, red)) < 0.05
+        return k / 20
+
+    assert rate(0.0) <= 0.15
+    assert rate(0.3) >= 0.8

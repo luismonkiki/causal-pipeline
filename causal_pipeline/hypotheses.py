@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.7"  # IT10-11: ajuste no lineal por Z (ajuste_no_lineal_no_rechaza); IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
+HYP_SCHEMA_VERSION = "hyp-2.8"  # IT10-12: IU ampliada sin posibles colisionadores (z_sin_colisionadores_no_rechaza); IT10-11: ajuste no lineal por Z (ajuste_no_lineal_no_rechaza); IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -79,7 +79,8 @@ PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
 INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posible",
               "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local",
               "sin_solapamiento_factores", "sin_testigo_y", "evidencia_clase1_insuficiente",
-              "markov_local_rechazado", "ajuste_no_lineal_no_rechaza")
+              "markov_local_rechazado", "ajuste_no_lineal_no_rechaza",
+              "z_sin_colisionadores_no_rechaza")
 # Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
 ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
                   "estacionalidad_comun": "estacional"}
@@ -753,6 +754,7 @@ def generate_hypotheses(
     self_loops = cons[cons.source == cons.target].reset_index(drop=True)
     cand = cons[cons.source != cons.target].reset_index(drop=True)
     parents = _parents_from_consensus(E, idx)
+    adj0 = adjacency_from_consensus(E, idx)   # IT10-12
     period = None
     latent_local = (res.diagnostics.get("latent_check") or {}).get("method") == "lpcmci_local"
     seas = res.diagnostics.get("seasonality") or {}
@@ -870,9 +872,12 @@ def generate_hypotheses(
         # IT10-10: Markov local con el pasado de la fuente (series con rezago ≥ 1, en D).
         row["_lm_p"] = (local_markov_p(Xd, confirm_design(s, t, lag, parents, mode, tau_max))
                         if mode == "timeseries" and lag >= 1 else np.nan)
-        # IT10-11: GCM con ajuste aditivo no lineal por Z (diseño R37, en D).
-        _y, _x, _Z, _ = confirm_design(s, t, lag, parents, mode, tau_max).build(Xd)
-        row["_nl_p"] = nonlinear_gcm_p(_x, _y, _Z)
+        # IT10-11/12: GCM no lineal sobre los diseños de la IU y, en tabular, IU ampliada sin
+        # posibles colisionadores (en D).
+        _ius = iu_designs(s, t, lag, parents, mode, tau_max)
+        row["_nl_p"] = robust_z_p(Xd, _ius, nonlinear_only=True)
+        row["_red_p"] = (robust_z_p(Xd, collider_free_designs(_ius, s, t, adj0))
+                         if mode == "tabular" else np.nan)
         if row.pop("_fac_positivity", False):
             flags.append("sin_solapamiento_factores")
         if mode == "timeseries" and pd.notna(row.get("_mech_p")):
@@ -1137,6 +1142,44 @@ def nonlinear_gcm_p(x: np.ndarray, y: np.ndarray, Z: np.ndarray | None = None,
         cols.append(SplineTransformer(n_knots=n_knots, degree=3, knots="quantile",
                                       extrapolation="linear", include_bias=False).fit_transform(zj))
     return gcm_p(x, y, np.column_stack(cols))
+
+
+def adjacency_from_consensus(edges: pd.DataFrame, idx: dict[str, int]) -> dict[int, set[int]]:
+    """IT10-12: esqueleto contemporáneo (rezago 0) del consenso de D, con cualquier tipo de arista."""
+    adj: dict[int, set[int]] = {}
+    for r in edges[edges.in_consensus].itertuples(index=False):
+        if int(r.lag) != 0 or r.source == r.target:
+            continue
+        a, b = idx[r.source], idx[r.target]
+        adj.setdefault(a, set()).add(b)
+        adj.setdefault(b, set()).add(a)
+    return adj
+
+
+def collider_free_designs(designs: Sequence["EdgeDesign"], s: int, t: int,
+                          adj: dict[int, set[int]]) -> list["EdgeDesign"]:
+    """IT10-12: por cada diseño de la IU y cada nodo c de su Z adyacente a s y a t a la vez (posible
+    colisionador o hijo mal orientado), el diseño Z∖{c}. Se quita uno a la vez: un vecino común
+    también puede ser un confusor verdadero, que debe quedarse en Z."""
+    common = adj.get(s, set()) & adj.get(t, set())
+    out = []
+    for d in designs:
+        for c in d.z:
+            if c[1] == 0 and c[0] in common:
+                out.append(EdgeDesign(d.target, d.x, [v for v in d.z if v != c]))
+    return out
+
+
+def robust_z_p(Xd: np.ndarray, designs: Sequence["EdgeDesign"], nonlinear_only: bool = False) -> float:
+    """IT10-11/12: máximo de los p del GCM (no lineal y, si no ``nonlinear_only``, lineal) sobre los
+    diseños; NaN si no hay diseños."""
+    ps = []
+    for d in designs:
+        y, x, Z, _ = d.build(Xd)
+        ps.append(nonlinear_gcm_p(x, y, Z))
+        if not nonlinear_only:
+            ps.append(gcm_p(x, y, Z))
+    return float(max(ps)) if ps else float("nan")
 
 
 def local_markov_p(Xd: np.ndarray, des: "EdgeDesign", max_extra: int = 3) -> float:
@@ -1562,6 +1605,14 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
                     fl = str(H["flags"].iloc[i] or "")
                     fl = "" if fl == "nan" else fl
                     tag = "ajuste_no_lineal_no_rechaza"
+                    H.iat[i, H.columns.get_loc("flags")] = f"{fl};{tag}" if fl else tag
+                # IT10-12: también debe rechazar sin los posibles colisionadores en Z (tabular).
+                rp = H["_red_p"].iloc[i] if "_red_p" in H else np.nan
+                if C[i] == "descartada[factores]" and np.isfinite(rp) and min(1.0, m[i] * rp) > cut:
+                    C[i] = "no_distinguible[z_sin_colisionadores]"
+                    fl = str(H["flags"].iloc[i] or "")
+                    fl = "" if fl == "nan" else fl
+                    tag = "z_sin_colisionadores_no_rechaza"
                     H.iat[i, H.columns.get_loc("flags")] = f"{fl};{tag}" if fl else tag
             else:
                 # 8b (guardia de factores): la dependencia solo aparece al condicionar en un
