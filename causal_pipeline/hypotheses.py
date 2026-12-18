@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.4"  # IT10-6: testigo de estructura Y para la clase 1 (sin_testigo_y)
+HYP_SCHEMA_VERSION = "hyp-2.4"  # IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -1101,7 +1101,8 @@ def gcm_p(x: np.ndarray, y: np.ndarray, Z: np.ndarray | None = None) -> float:
 class YWitness:
     """IT10-6: testigo de estructura Y (Mani, Cooper y Spirtes 2006) para s → t en D.
 
-    Existe w ∉ {s, t} y w2 con: w ⫫̸ s, w ⫫̸ t (p < α_d = 0.01/|W|); w ⟂ t | {s} ∪ Z₁
+    Existe w ∉ {s, t} y w2 con: w ⫫̸ s, w ⫫̸ t | Z₁ (p < α_d = 0.01/|W|; IT10-6c: la dependencia
+    w–t no se explica por los otros padres de t); w ⟂ t | {s} ∪ Z₁
     (p > 0.20); w ⟂ w2 (p > 0.20) y w ⫫̸ w2 | s (p < α_d): s es colisionador entre w y w2 y s
     separa a w de t. Con s ← L → t sin arista, w → s ← L → t deja w ⟂ t: no hay testigo."""
 
@@ -1134,9 +1135,14 @@ class YWitness:
 
     def has_witness(self, s: int, t: int, z1: Sequence[int]) -> bool:
         X = self.X
-        zc = [s] + [z for z in z1 if z not in (s, t)]
+        z1 = [z for z in z1 if z not in (s, t)]
+        zc = [s] + z1
         for w in sorted(self._colliders(s)):
-            if w == t or w in zc or self.P0[w, t] >= self.alpha:
+            if w == t or w in zc:
+                continue
+            # IT10-6c: w ⫫̸ t | Z₁ (con Z₁ vacío, la marginal ya calculada)
+            p_wt = gcm_p(X[:, w], X[:, t], X[:, z1]) if z1 else self.P0[w, t]
+            if p_wt >= self.alpha:
                 continue
             if gcm_p(X[:, w], X[:, t], X[:, zc]) > Y_P_INDEP:
                 return True

@@ -1282,3 +1282,20 @@ def test_y_witness_it106():
     assert pos / 30 >= 0.5
     assert neg / 30 <= 0.1
     assert none == 0
+
+
+def test_y_witness_conditions_on_other_parents_it106c():
+    """IT10-6c: un w que llega a t solo por otro padre de t (w ← a → b → t, a → s) no es testigo
+    de s → t cuando s ← L → t: la dependencia w–t desaparece al condicionar en Z₁ = {b}."""
+    hits = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        n = 2000
+        a, w2, L = rng.laplace(size=n), rng.laplace(size=n), rng.normal(size=n)
+        w = a + rng.laplace(size=n)
+        s = a + w2 + L + rng.laplace(size=n)
+        b = a + rng.laplace(size=n)
+        t = b + 1.2 * L + rng.laplace(size=n)
+        X = np.column_stack([w, w2, s, b, t, a])
+        hits += hyp.YWitness(X[:, :5]).has_witness(2, 4, [3])
+    assert hits / 20 <= 0.1
