@@ -739,4 +739,9 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
 - **IT10-10 (experimento 14).** Prueba de Markov local con el pasado de la fuente en series con rezago ≥ 1 (`local_markov_p`, `LM_ALPHA = 0.05`; eje C `no_distinguible[markov_local]`; bandera INFO `markov_local_rechazado`; esquema `hyp-2.6`).
   - Motivo: el latente con rezago de HR1 (`precio_petroleo` → `export_manufacturas`, bloque 1900), que la Granger inversa no detecta. En D7 da p = 0.006 y las verdaderas p > 0.19.
   - Experimento 14 (bloques 2500–2700): 40/40 frente a 41/41 de la base. Pierde una verdadera y pasa el criterio. La potencia en simulación es parcial (9/20).
+- **IT10-11 (experimento 15).** La clase 1 exige rechazo también con ajuste aditivo no lineal por Z (`nonlinear_gcm_p`, B-splines cúbicos con 5 nodos en cuantiles; eje C `no_distinguible[no_lineal]`; bandera INFO `ajuste_no_lineal_no_rechaza`; esquema `hyp-2.7`).
+  - Motivo: con un confusor observado Z, Z², el GCM lineal pierde el tamaño (prueba unitaria: rechaza un par nulo 20/20; el no lineal, 3/20; verdadera 20/20).
+  - Experimento 15 (bloques 2800–3000): idéntico a la base (43/44), también en HH1/HH2. Es una salvaguarda sin costo medido.
+  - No quita HH2 X3 → X1 (bloque 300): ahí los dos diseños de la IU condicionan en hijos mal orientados (modo D4), no es un problema de especificación lineal.
+  - Pendiente (Revisor): usar el máximo de los p no lineales de los dos diseños de la IU, en vez de solo el diseño 1.
 - **IT10-9 (experimento 13, NO integrado; rama `exp-it10-9`).** El testigo Y con dependencia marginal además de la condicional perdió una verdadera de H4 sin quitar falsas: 0.933 frente a 0.935.

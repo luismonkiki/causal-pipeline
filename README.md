@@ -327,6 +327,10 @@ Procedimiento:
    de Z) predice t(t) dado Z ∪ {s(t−ℓ)} con p < 0.05 (GCM en D), el eje C queda en
    `no_distinguible[markov_local]` (clase 3) con la bandera `markov_local_rechazado`: un confusor
    persistente o un padre omitido. Potencia parcial.
+   Ajuste no lineal por Z (IT10-11): una fila `descartada[factores]` también debe rechazar con un
+   GCM cuya regresión sobre Z usa B-splines cúbicos aditivos por columna, al mismo umbral BY
+   (intersección-unión). Si no, el eje C queda en `no_distinguible[no_lineal]` (clase 3) con la
+   bandera `ajuste_no_lineal_no_rechaza`: un confusor observado que entra de forma no lineal.
 
 6. **Sensibilidad (R54, Cinelli y Hazlett 2020):** `rv` (valor de robustez), `rv_a05`,
    `bench_var` (la covariable **observada** de Z, sin los rezagos propios de s y t ni los
