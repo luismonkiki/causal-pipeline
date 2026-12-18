@@ -323,6 +323,10 @@ Procedimiento:
    Umbral propio de la clase 1 (IT10-7): además, q_BY ≤ q/5 (0.01 con q = 0.05). BY no controla la
    FDR dentro del subconjunto de la clase 1 (Benjamini y Bogomolov 2014); si q queda entre q/5 y q,
    la fila baja a la clase 3 con la bandera informativa `evidencia_clase1_insuficiente`.
+   Markov local en series (IT10-10): para rezago ℓ ≥ 1, si el pasado de la fuente s(t−k) (k > ℓ, fuera
+   de Z) predice t(t) dado Z ∪ {s(t−ℓ)} con p < 0.05 (GCM en D), el eje C queda en
+   `no_distinguible[markov_local]` (clase 3) con la bandera `markov_local_rechazado`: un confusor
+   persistente o un padre omitido. Potencia parcial.
 
 6. **Sensibilidad (R54, Cinelli y Hazlett 2020):** `rv` (valor de robustez), `rv_a05`,
    `bench_var` (la covariable **observada** de Z, sin los rezagos propios de s y t ni los

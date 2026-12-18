@@ -736,3 +736,7 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - Motivo: las 5 aristas de la clase 1 con rezago 0 en series que salieron en corridas previas eran falsas (factor latente de HF1).
   - Experimento 12 (bloques nuevos 1500, 1600, 1700): idéntico a la base (32/33), sin aristas de rezago 0 en series que evaluar. Pasa el criterio. Banco estándar idéntico.
   - Límite: si el latente es AR, el VAR de las observadas no lo absorbe del todo y el GCM sobre residuos estimados es aproximado.
+- **IT10-10 (experimento 14).** Prueba de Markov local con el pasado de la fuente en series con rezago ≥ 1 (`local_markov_p`, `LM_ALPHA = 0.05`; eje C `no_distinguible[markov_local]`; bandera INFO `markov_local_rechazado`; esquema `hyp-2.6`).
+  - Motivo: el latente con rezago de HR1 (`precio_petroleo` → `export_manufacturas`, bloque 1900), que la Granger inversa no detecta. En D7 da p = 0.006 y las verdaderas p > 0.19.
+  - Experimento 14 (bloques 2500–2700): 40/40 frente a 41/41 de la base. Pierde una verdadera y pasa el criterio. La potencia en simulación es parcial (9/20).
+- **IT10-9 (experimento 13, NO integrado; rama `exp-it10-9`).** El testigo Y con dependencia marginal además de la condicional perdió una verdadera de H4 sin quitar falsas: 0.933 frente a 0.935.
