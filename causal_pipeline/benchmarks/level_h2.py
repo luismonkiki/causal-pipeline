@@ -345,7 +345,8 @@ def case_HR1(n_seeds=2):
 # ── Casos que dependen de requisitos P1 ─────────────────
 
 # ── HH1 / HH2 (IT10-2): heterocedasticidad y confusión no lineal observada ──
-# Informativos: sus aristas NO entran en H10′ (van a EDGES_INFO, no a EDGES2).
+# IT10-14 (decisión de Luis, 18 dic): sus aristas entran a H10′ (EDGES2). EDGES_INFO se conserva
+# para el desglose informativo de las clases 1/3.
 EDGES_INFO: list[dict] = []
 
 
@@ -367,10 +368,12 @@ def _case_HH(case, gen, n_seeds, what):
             adj = W[a, b] != 0 or W[b, a] != 0
             corr = W[a, b] != 0
             in13 = int(r["clase"]) in (1, 3)
-            EDGES_INFO.append({"case": case, "clase": int(r["clase"]), "correct": bool(corr),
-                               "exists": bool(adj), "latent": False, "source": r["source"],
-                               "target": r["target"], "lag": int(r["lag"]),
-                               "subestado_clase5": str(r.get("subestado_clase5", "") or "")})
+            rec = {"case": case, "clase": int(r["clase"]), "correct": bool(corr),
+                   "exists": bool(adj) or bool(corr), "latent": False, "source": r["source"],
+                   "target": r["target"], "lag": int(r["lag"]),
+                   "subestado_clase5": str(r.get("subestado_clase5", "") or "")}
+            EDGES_INFO.append(rec)
+            EDGES2.append(dict(rec))   # IT10-14: H10′
             n_null += int(not adj)
             null13 += int(in13 and not adj)
             n13 += int(in13)
@@ -405,7 +408,7 @@ def _skip(case, req, why):
 # ── H10′: calibración por clase ─────────────────────────
 
 H_SOURCES = ("H1", "H2", "H3", "H4", "H5", "H6", "H6b", "H7", "H8", "H9")
-H2_SOURCES = ("HF1", "HF2", "HF3", "HN2", "HR1")
+H2_SOURCES = ("HF1", "HF2", "HF3", "HN2", "HR1", "HH1", "HH2")  # IT10-14: HH1/HH2 entran a H10′
 # IT10-5 (decisión de Luis): H10′ junta las semillas del banco con bloques de semillas nuevas.
 # Cada bloque corre en un subproceso con CAUSAL_BENCH_SEED_OFFSET=offset. "" apaga los bloques
 # (tests y el propio subproceso).

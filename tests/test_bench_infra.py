@@ -247,7 +247,8 @@ def test_hh_generators_it102():
     df2, W2 = hgen.nonlin_common(3)
     assert (W2[0, 1:7] != 0).all() and (W2[0, 7:] == 0).all() and int((W2[1:, 1:] != 0).sum()) == 3
     assert np.array_equal(W, hgen.hetero_common(3)[1])
-    assert "HH1" in level_h2.CASES and "HH1" not in level_h2.H2_SOURCES  # no entran en H10′
+    # IT10-14 (decisión de Luis): HH1 y HH2 entran a H10′
+    assert {"HH1", "HH2"} <= set(level_h2.CASES) and {"HH1", "HH2"} <= set(level_h2.H2_SOURCES)
 
 
 def test_seed_offset_it104(monkeypatch):
