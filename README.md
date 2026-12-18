@@ -312,7 +312,7 @@ Procedimiento:
    factores), `descartada[factores]`; si solo rechaza el diseño sin factores (el ajuste
    absorbe la relación), `indicada[factores]`. Un diseño «rechaza» si min(1, 2·p) no supera
    el umbral de BY del eje A. Sin F1, todo es `no_distinguible`.
-   Testigo de estructura Y (IT10-6/6c, solo tabular con rezago 0). `descartada[factores]` solo excluye
+   Testigo de estructura Y (IT10-6/6c, rezago 0; IT10-8: en series se calcula sobre las innovaciones del VAR en D). `descartada[factores]` solo excluye
    factores pervasivos; un confusor local (2 o 3 hijos) no lo ve. Para la clase 1 se exige además, en D,
    un testigo Y (Mani, Cooper y Spirtes 2006): w y w2 independientes entre sí y dependientes dado s
    (flechas hacia s), w ⫫̸ t dado Z₁ = pa_D(t)∖{s}, y w ⟂ t dado {s} ∪ Z₁. Usa el test GCM; los

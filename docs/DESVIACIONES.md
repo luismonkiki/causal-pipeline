@@ -732,3 +732,7 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - Motivo: BY no controla la FDR dentro del subconjunto de la clase 1 (Benjamini y Bogomolov 2014). El umbral más estricto limita los errores tipo I aislados (D2: HF1 X17(t−1) → X16, q entre 0.01 y 0.05).
   - Experimento 11 (bloques nuevos 900, 1300, 1400): resultado idéntico a la base (45 aristas, 44/45; la única falsa es un latente de HF1 con rezago 0). Pasa el criterio (precisión ≥ base, n ≥ 0.70 × base, 0 falsas sin latente).
   - Banco estándar: H10′ pasa de 25/26 a 25/25; ningún otro piso cambia de estado.
+- **IT10-8 (experimento 12).** En series, el testigo Y de las filas con rezago 0 se calcula sobre las innovaciones del VAR(τ) en D (`var_innovations`), que siguen el SEM contemporáneo (Swanson y Granger 1997; Hyvärinen et al. 2010; Moneta et al. 2013). Esquema `hyp-2.5`.
+  - Motivo: las 5 aristas de la clase 1 con rezago 0 en series que salieron en corridas previas eran falsas (factor latente de HF1).
+  - Experimento 12 (bloques nuevos 1500, 1600, 1700): idéntico a la base (32/33), sin aristas de rezago 0 en series que evaluar. Pasa el criterio. Banco estándar idéntico.
+  - Límite: si el latente es AR, el VAR de las observadas no lo absorbe del todo y el GCM sobre residuos estimados es aproximado.
