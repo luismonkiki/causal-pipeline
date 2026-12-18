@@ -744,4 +744,8 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - Experimento 15 (bloques 2800–3000): idéntico a la base (43/44), también en HH1/HH2. Es una salvaguarda sin costo medido.
   - No quita HH2 X3 → X1 (bloque 300): ahí los dos diseños de la IU condicionan en hijos mal orientados (modo D4), no es un problema de especificación lineal.
   - Pendiente (Revisor): usar el máximo de los p no lineales de los dos diseños de la IU, en vez de solo el diseño 1.
+- **IT10-12 (experimento 16).** IU ampliada sin posibles colisionadores (tabular): por cada nodo c ∈ Z adyacente a s y a t en el esqueleto de consenso, el diseño Z∖{c} (`collider_free_designs`, `robust_z_p`; eje C `no_distinguible[z_sin_colisionadores]`; bandera INFO `z_sin_colisionadores_no_rechaza`; esquema `hyp-2.8`). El GCM no lineal de IT10-11 pasa a tomar el máximo sobre los diseños de la IU (resuelve el pendiente anterior).
+  - Motivo: D8b, HH2 X3 → X1, donde los dos diseños condicionaban en hijos mal orientados (modo D4).
+  - La primera regla (quitar todos los vecinos comunes) no pasó su prueba unitaria porque también quitaba al confusor verdadero; se corrigió en la fase de diseño, antes de correr el banco.
+  - Experimento 16 (bloques 3100–3300): idéntico a la base (55/59). En el bloque 300 (desarrollo) quita HH2 X3 → X1 sin cambiar otra fila.
 - **IT10-9 (experimento 13, NO integrado; rama `exp-it10-9`).** El testigo Y con dependencia marginal además de la condicional perdió una verdadera de H4 sin quitar falsas: 0.933 frente a 0.935.

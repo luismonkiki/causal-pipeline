@@ -331,6 +331,10 @@ Procedimiento:
    GCM cuya regresión sobre Z usa B-splines cúbicos aditivos por columna, al mismo umbral BY
    (intersección-unión). Si no, el eje C queda en `no_distinguible[no_lineal]` (clase 3) con la
    bandera `ajuste_no_lineal_no_rechaza`: un confusor observado que entra de forma no lineal.
+   Z sin posibles colisionadores (IT10-12, tabular): por cada nodo de Z adyacente a s y a t a la vez,
+   la fila también debe rechazar con Z sin ese nodo (GCM lineal y no lineal). Si alguno no rechaza, el
+   eje C queda en `no_distinguible[z_sin_colisionadores]` (clase 3) con la bandera
+   `z_sin_colisionadores_no_rechaza`: un hijo o colisionador mal orientado como padre en D.
 
 6. **Sensibilidad (R54, Cinelli y Hazlett 2020):** `rv` (valor de robustez), `rv_a05`,
    `bench_var` (la covariable **observada** de Z, sin los rezagos propios de s y t ni los
