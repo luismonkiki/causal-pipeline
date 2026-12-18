@@ -728,3 +728,7 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - IT10-6 no pasó: en el experimento 8, n = 8 < 10; en el 9, 0.945 < 0.95 y 3 latentes.
   - D3 mostró testigos falsos por dependencia w–t a través de otros padres de t.
   - IT10-6c exige w ⫫̸ t | Z₁. El experimento 10 pasa en los bloques nuevos 600–800: 50/50, Wilson inferior 0.929, frente a 0.809 de la base.
+- **IT10-7 (experimento 11).** La clase 1 exige q_BY ≤ q/5 (`CLASS1_Q_DIV = 5`, 0.01 con q = 0.05). Una fila que cumple todo lo demás pero tiene q entre q/5 y q baja a la clase 3 con la bandera INFO `evidencia_clase1_insuficiente`.
+  - Motivo: BY no controla la FDR dentro del subconjunto de la clase 1 (Benjamini y Bogomolov 2014). El umbral más estricto limita los errores tipo I aislados (D2: HF1 X17(t−1) → X16, q entre 0.01 y 0.05).
+  - Experimento 11 (bloques nuevos 900, 1300, 1400): resultado idéntico a la base (45 aristas, 44/45; la única falsa es un latente de HF1 con rezago 0). Pasa el criterio (precisión ≥ base, n ≥ 0.70 × base, 0 falsas sin latente).
+  - Banco estándar: H10′ pasa de 25/26 a 25/25; ningún otro piso cambia de estado.

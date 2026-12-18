@@ -320,6 +320,9 @@ Procedimiento:
    `no_distinguible[sin_testigo_y]` (clase 3) con la bandera informativa `sin_testigo_y`.
    Límites: es sensible a casi-violaciones de fidelidad, con datos discretos el GCM con OLS es
    aproximado, y su costo crece con p².
+   Umbral propio de la clase 1 (IT10-7): además, q_BY ≤ q/5 (0.01 con q = 0.05). BY no controla la
+   FDR dentro del subconjunto de la clase 1 (Benjamini y Bogomolov 2014); si q queda entre q/5 y q,
+   la fila baja a la clase 3 con la bandera informativa `evidencia_clase1_insuficiente`.
 
 6. **Sensibilidad (R54, Cinelli y Hazlett 2020):** `rv` (valor de robustez), `rv_a05`,
    `bench_var` (la covariable **observada** de Z, sin los rezagos propios de s y t ni los
