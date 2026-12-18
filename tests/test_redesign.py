@@ -1326,6 +1326,41 @@ def test_y_witness_var_innovations_it108():
     assert neg / 20 <= 0.1
 
 
+def test_local_markov_it1010():
+    """IT10-10: con L AR(0.8) que mueve s(t) y t(t+1) sin arista, el pasado de s predice t dado
+    {s(t−1), t(t−1)}: se rechaza a veces (potencia parcial); con s(t−1) → t verdadera, ≈ α."""
+    rej_lat = rej_true = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        n = 1000
+        e = rng.standard_t(5, size=(n, 3))
+        X, Y = np.zeros((n, 2)), np.zeros((n, 2))
+        L = np.zeros(n)
+        for k in range(1, n):
+            L[k] = 0.8 * L[k - 1] + e[k, 2]
+            X[k, 0] = 0.4 * X[k - 1, 0] + e[k, 0]
+            X[k, 1] = 0.3 * X[k - 1, 1] + 0.5 * X[k - 1, 0] + e[k, 1]
+            Y[k, 0] = 0.4 * Y[k - 1, 0] + 0.8 * L[k] + e[k, 0]
+            Y[k, 1] = 0.3 * Y[k - 1, 1] + 0.8 * L[k - 1] + e[k, 1]
+        des = hyp.EdgeDesign(1, (0, 1), [(1, 1)])
+        rej_true += hyp.local_markov_p(X, des) < hyp.LM_ALPHA
+        rej_lat += hyp.local_markov_p(Y, des) < hyp.LM_ALPHA
+    assert rej_lat / 20 >= 0.3   # potencia medida 9/20: la prueba es parcial
+    assert rej_true / 20 <= 0.15  # medido 1/20 (≈ α)
+
+
+def test_local_markov_axis_it1010():
+    """IT10-10: en ``_axes``, una fila descartada[factores] con _lm_p < LM_ALPHA baja a la clase 3."""
+    from types import SimpleNamespace
+    p = np.array([1e-9] * 6 + [0.9] * 4)
+    H = pd.DataFrame({"dep_p": p, "dep_p_factores": p, "_fac_ok": True, "flags": "",
+                      "direction_basis": "tiempo", "_lm_p": [0.5] * 5 + [0.001] + [np.nan] * 4})
+    out = hyp._axes(H, 0.05, SimpleNamespace(available=True))
+    assert (out.clase.iloc[:5] == 1).all()
+    assert out.clase.iloc[5] == 3 and out.eje_C.iloc[5] == "no_distinguible[markov_local]"
+    assert "markov_local_rechazado" in out["flags"].iloc[5]
+
+
 def test_class1_q_threshold_it107():
     """IT10-7: en ``_axes``, una fila de la clase 1 con q_BY entre q/5 y q baja a la clase 3."""
     from types import SimpleNamespace

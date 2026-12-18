@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.5"  # IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
+HYP_SCHEMA_VERSION = "hyp-2.6"  # IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -78,7 +78,8 @@ PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
 # puesto dentro de su clase, sin cambiar la clase.
 INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posible",
               "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local",
-              "sin_solapamiento_factores", "sin_testigo_y", "evidencia_clase1_insuficiente")
+              "sin_solapamiento_factores", "sin_testigo_y", "evidencia_clase1_insuficiente",
+              "markov_local_rechazado")
 # Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
 ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
                   "estacionalidad_comun": "estacional"}
@@ -866,6 +867,9 @@ def generate_hypotheses(
         if ywit is not None and lag == 0 and row["direction_basis"] != "ninguna":
             z1 = [v for v, l in parents.get(t, set()) if l == 0 and v != s]
             row["_y_witness"] = bool(ywit.has_witness(s, t, z1))
+        # IT10-10: Markov local con el pasado de la fuente (series con rezago ≥ 1, en D).
+        row["_lm_p"] = (local_markov_p(Xd, confirm_design(s, t, lag, parents, mode, tau_max))
+                        if mode == "timeseries" and lag >= 1 else np.nan)
         if row.pop("_fac_positivity", False):
             flags.append("sin_solapamiento_factores")
         if mode == "timeseries" and pd.notna(row.get("_mech_p")):
@@ -1088,6 +1092,7 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
     return out
 
 
+LM_ALPHA = 0.05     # IT10-10: rechazo de la prueba de Markov local (opción estricta)
 CLASS1_Q_DIV = 5     # IT10-7: la clase 1 exige q_BY ≤ q_level/5 (0.01 por defecto)
 Y_ALPHA_DEP = 0.01    # IT10-6: rechazos del testigo Y (Bonferroni sobre los candidatos w)
 Y_P_INDEP = 0.20      # IT10-6: aceptación de independencia (estricta: p > 0.20)
@@ -1104,6 +1109,22 @@ def gcm_p(x: np.ndarray, y: np.ndarray, Z: np.ndarray | None = None) -> float:
     if not np.isfinite(sd) or sd <= 0:
         return 1.0
     return float(2 * stats.norm.sf(abs(math.sqrt(n) * float(R.mean()) / sd)))
+
+
+def local_markov_p(Xd: np.ndarray, des: "EdgeDesign", max_extra: int = 3) -> float:
+    """IT10-10: prueba de Markov local con el pasado de la fuente (series, rezago ℓ ≥ 1).
+
+    s(t−k), con k > ℓ el primer rezago de s que no está en Z, no es descendiente de t(t). Sin
+    confusión oculta y con Z ∪ {s(t−ℓ)} ⊇ pa(t), t(t) ⟂ s(t−k) | Z ∪ {s(t−ℓ)} (Markov local).
+    Un latente persistente que mueve s(t−ℓ) y t(t) deja dependencia: p bajo. Devuelve el p del GCM
+    (NaN si no hay rezago libre)."""
+    s, lag = des.x
+    zs = set(des.z) | {des.x}
+    k = next((k for k in range(lag + 1, lag + 1 + max_extra) if (s, k) not in zs), None)
+    if k is None:
+        return float("nan")
+    y, x, Z, _ = EdgeDesign(des.target, (s, k), sorted(zs)).build(Xd)
+    return float(gcm_p(x, y, Z))
 
 
 class YWitness:
@@ -1496,6 +1517,15 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
                     fl = str(H["flags"].iloc[i] or "")
                     fl = "" if fl == "nan" else fl
                     H.iat[i, H.columns.get_loc("flags")] = f"{fl};sin_testigo_y" if fl else "sin_testigo_y"
+                # IT10-10: en series con rezago ≥ 1, el pasado de la fuente predice t dado Z ∪ {s}:
+                # Markov local violado (confusor persistente o padre omitido).
+                lm = H["_lm_p"].iloc[i] if "_lm_p" in H else np.nan
+                if C[i] == "descartada[factores]" and np.isfinite(lm) and lm < LM_ALPHA:
+                    C[i] = "no_distinguible[markov_local]"
+                    fl = str(H["flags"].iloc[i] or "")
+                    fl = "" if fl == "nan" else fl
+                    tag = "markov_local_rechazado"
+                    H.iat[i, H.columns.get_loc("flags")] = f"{fl};{tag}" if fl else tag
             else:
                 # 8b (guardia de factores): la dependencia solo aparece al condicionar en un
                 # puntaje estimado (posible colisionador o error de medida): no descarta nada.
