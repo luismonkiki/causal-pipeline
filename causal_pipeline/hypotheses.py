@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.3"  # IT10-1: subestados unstable_mechanism y designs_disagree
+HYP_SCHEMA_VERSION = "hyp-2.4"  # IT10-6: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -78,7 +78,7 @@ PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
 # puesto dentro de su clase, sin cambiar la clase.
 INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posible",
               "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local",
-              "sin_solapamiento_factores")
+              "sin_solapamiento_factores", "sin_testigo_y")
 # Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
 ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
                   "estacionalidad_comun": "estacional"}
@@ -701,6 +701,9 @@ def generate_hypotheses(
     # D con la MISMA transformación (para el signo esperado y la etapa E2)
     Xd = _prepare_confirm(D, res, mode).to_numpy(dtype=float)
 
+    # ── IT10-6: testigo de estructura Y en D (solo tabular) ──
+    ywit = YWitness(Xd) if mode == "tabular" else None
+
     # ── E2 (R65): factores pervasivos en D ──────────────
     tau_var = max(1, tau_max)
     fm = None
@@ -851,6 +854,11 @@ def generate_hypotheses(
         row["direction_basis"] = direction_basis(r.edge_type, lag, r.prior_status, r.flags,
                                                  getattr(r, "algorithms", ""), la)
         row.update(_axis_inputs(Xc, Xd, fm, names, s, t, lag, parents, mode, tau_max))
+        # IT10-6: testigo Y (solo tabular, rezago 0, con base de dirección); se usa en el eje C.
+        row["_y_witness"] = np.nan
+        if ywit is not None and lag == 0 and row["direction_basis"] != "ninguna":
+            z1 = [v for v, l in parents.get(t, set()) if l == 0 and v != s]
+            row["_y_witness"] = bool(ywit.has_witness(s, t, z1))
         if row.pop("_fac_positivity", False):
             flags.append("sin_solapamiento_factores")
         if mode == "timeseries" and pd.notna(row.get("_mech_p")):
@@ -1071,6 +1079,68 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
         out.update(rv=np.nan, rv_a05=np.nan, bench_var="ninguna", effect_adj_k1=np.nan,
                    t_adj_k1=np.nan, robust_k1=False, k_bench=np.nan)
     return out
+
+
+Y_ALPHA_DEP = 0.01    # IT10-6: rechazos del testigo Y (Bonferroni sobre los candidatos w)
+Y_P_INDEP = 0.20      # IT10-6: aceptación de independencia (estricta: p > 0.20)
+
+
+def gcm_p(x: np.ndarray, y: np.ndarray, Z: np.ndarray | None = None) -> float:
+    """IT10-6: GCM (Shah y Peters 2020) con OLS: T = √n·mean(r_x·r_y)/sd(r_x·r_y), p bilateral."""
+    n = len(x)
+    M = np.ones((n, 1)) if Z is None or not np.size(Z) else np.column_stack([np.ones(n), Z])
+    rx = x - M @ np.linalg.lstsq(M, x, rcond=None)[0]
+    ry = y - M @ np.linalg.lstsq(M, y, rcond=None)[0]
+    R = rx * ry
+    sd = float(R.std(ddof=1))
+    if not np.isfinite(sd) or sd <= 0:
+        return 1.0
+    return float(2 * stats.norm.sf(abs(math.sqrt(n) * float(R.mean()) / sd)))
+
+
+class YWitness:
+    """IT10-6: testigo de estructura Y (Mani, Cooper y Spirtes 2006) para s → t en D.
+
+    Existe w ∉ {s, t} y w2 con: w ⫫̸ s, w ⫫̸ t (p < α_d = 0.01/|W|); w ⟂ t | {s} ∪ Z₁
+    (p > 0.20); w ⟂ w2 (p > 0.20) y w ⫫̸ w2 | s (p < α_d): s es colisionador entre w y w2 y s
+    separa a w de t. Con s ← L → t sin arista, w → s ← L → t deja w ⟂ t: no hay testigo."""
+
+    def __init__(self, X: np.ndarray):
+        self.X = np.asarray(X, dtype=float)
+        p = self.X.shape[1]
+        self.p = p
+        self.alpha = Y_ALPHA_DEP / max(1, p - 2)
+        P = np.ones((p, p))
+        for i in range(p):
+            for j in range(i + 1, p):
+                P[i, j] = P[j, i] = gcm_p(self.X[:, i], self.X[:, j])
+        self.P0 = P
+        self._coll: dict[int, set[int]] = {}
+
+    def _colliders(self, s: int) -> set[int]:
+        """w con algún w2 tal que w ⟂ w2 y w ⫫̸ w2 | s (flecha hacia s)."""
+        if s in self._coll:
+            return self._coll[s]
+        X, out = self.X, set()
+        cand = [w for w in range(self.p) if w != s and self.P0[w, s] < self.alpha]
+        for a in range(len(cand)):
+            for b in range(a + 1, len(cand)):
+                w, w2 = cand[a], cand[b]
+                if self.P0[w, w2] > Y_P_INDEP and \
+                        gcm_p(X[:, w], X[:, w2], X[:, [s]]) < self.alpha:
+                    out.update((w, w2))
+        self._coll[s] = out
+        return out
+
+    def has_witness(self, s: int, t: int, z1: Sequence[int]) -> bool:
+        X = self.X
+        zc = [s] + [z for z in z1 if z not in (s, t)]
+        for w in sorted(self._colliders(s)):
+            if w == t or w in zc or self.P0[w, t] >= self.alpha:
+                continue
+            if gcm_p(X[:, w], X[:, t], X[:, zc]) > Y_P_INDEP:
+                return True
+        return False
 
 
 def _r2_x_on_z(x: np.ndarray, Z: np.ndarray) -> float:
@@ -1405,6 +1475,13 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
                 C[i] = "indicada[factores]"
             elif rej_sin:
                 C[i] = "descartada[factores]"
+                # IT10-6: sin testigo Y, un confusor local no pervasivo no queda excluido.
+                yw = H["_y_witness"].iloc[i] if "_y_witness" in H else np.nan
+                if isinstance(yw, (bool, np.bool_)) and not yw:
+                    C[i] = "no_distinguible[sin_testigo_y]"
+                    fl = str(H["flags"].iloc[i] or "")
+                    fl = "" if fl == "nan" else fl
+                    H.iat[i, H.columns.get_loc("flags")] = f"{fl};sin_testigo_y" if fl else "sin_testigo_y"
             else:
                 # 8b (guardia de factores): la dependencia solo aparece al condicionar en un
                 # puntaje estimado (posible colisionador o error de medida): no descarta nada.

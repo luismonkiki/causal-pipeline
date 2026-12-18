@@ -1261,3 +1261,24 @@ def test_iu_disagree_flag_it101():
     assert list(out["_iu_disagree"]) == [False, True, False]
     assert list(out["eje_A"]) == ["replicada", "no_replicada", "no_replicada"]
     assert np.isfinite(out["dep_q"]).all()
+
+
+def test_y_witness_it106():
+    """IT10-6: con w1 → s ← w2 y s → t casi siempre hay testigo Y; con s ← L → t sin arista,
+    casi nunca; sin colisionador alrededor de s, nunca (tasas sobre 30 semillas)."""
+    pos = neg = none = 0
+    for seed in range(30):
+        rng = np.random.default_rng(seed)
+        n = 2000
+        w1, w2 = rng.laplace(size=n), rng.laplace(size=n)
+        s = w1 + w2 + rng.laplace(size=n)
+        t = s + rng.laplace(size=n)
+        pos += hyp.YWitness(np.column_stack([w1, w2, s, t])).has_witness(2, 3, [])
+        L = rng.normal(size=n)
+        s2 = w1 + w2 + L + rng.laplace(size=n)
+        t2 = 1.2 * L + rng.laplace(size=n)
+        neg += hyp.YWitness(np.column_stack([w1, w2, s2, t2])).has_witness(2, 3, [])
+        none += hyp.YWitness(np.column_stack([rng.laplace(size=n), s, t])).has_witness(1, 2, [])
+    assert pos / 30 >= 0.5
+    assert neg / 30 <= 0.1
+    assert none == 0
