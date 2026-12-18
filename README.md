@@ -232,7 +232,7 @@ Qué más entrega para leer las clases:
   comprobable: no linealidad (RESET o HSIC entre s y el residuo de t) y cambio del mecanismo de t
   (CUSUM-κ). Si alguna avisa, `eje_C` queda como `indicada[factores;alternativa=...]`, la fila cae
   a la clase 3 o 4 y el texto dice «causa común no medida o {alternativa}».
-- `subestado_clase5` (esquema `hyp-2.3`): en la clase 5 toma uno de estos valores:
+- `subestado_clase5` (esquema `hyp-2.4`): en la clase 5 toma uno de estos valores:
   - `artifact_suspected`;
   - `not_evaluable`;
   - `invalid_test` (residuos no blancos);
@@ -252,7 +252,7 @@ Qué más entrega para leer las clases:
 Cifras medidas en el banco H2 (5 semillas, `causal-pipeline bench --level H2`):
 {H2_CIFRAS}
 
-### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.3`)
+### Hipótesis: ejes A/B/C y clases 1–5 (esquema `hyp-2.4`)
 
 Para buscar relaciones no estudiadas sin marco teórico, `generate_hypotheses` produce
 **hipótesis** con un mapa de identificación: tres ejes independientes y una clase derivada
@@ -312,6 +312,15 @@ Procedimiento:
    factores), `descartada[factores]`; si solo rechaza el diseño sin factores (el ajuste
    absorbe la relación), `indicada[factores]`. Un diseño «rechaza» si min(1, 2·p) no supera
    el umbral de BY del eje A. Sin F1, todo es `no_distinguible`.
+   Testigo de estructura Y (IT10-6/6c, solo tabular con rezago 0). `descartada[factores]` solo excluye
+   factores pervasivos; un confusor local (2 o 3 hijos) no lo ve. Para la clase 1 se exige además, en D,
+   un testigo Y (Mani, Cooper y Spirtes 2006): w y w2 independientes entre sí y dependientes dado s
+   (flechas hacia s), w ⫫̸ t dado Z₁ = pa_D(t)∖{s}, y w ⟂ t dado {s} ∪ Z₁. Usa el test GCM; los
+   rechazos van con Bonferroni y las aceptaciones piden p > 0.20. Sin testigo, el eje C queda en
+   `no_distinguible[sin_testigo_y]` (clase 3) con la bandera informativa `sin_testigo_y`.
+   Límites: es sensible a casi-violaciones de fidelidad, con datos discretos el GCM con OLS es
+   aproximado, y su costo crece con p².
+
 6. **Sensibilidad (R54, Cinelli y Hazlett 2020):** `rv` (valor de robustez), `rv_a05`,
    `bench_var` (la covariable **observada** de Z, sin los rezagos propios de s y t ni los
    puntajes de factor, con mayor R² parcial con s) y `effect_adj_k1`/`t_adj_k1`/`robust_k1` (estimación ajustada por un confusor tan

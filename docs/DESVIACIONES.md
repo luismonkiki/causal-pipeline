@@ -724,3 +724,7 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - El piso se mide con todos los bloques juntos, y la precisión de cada bloque es informativa.
   - Si un bloque falla, H10′ queda NO_EVALUABLE.
   - `edges_h10p.csv` lleva la columna `bloque`.
+- **IT10-6 / IT10-6c (experimentos 8, 9 y 10).** Testigo de estructura Y para la clase 1 tabular (`YWitness`, `gcm_p`; esquema `hyp-2.4`; eje C `no_distinguible[sin_testigo_y]`; bandera INFO `sin_testigo_y`).
+  - IT10-6 no pasó: en el experimento 8, n = 8 < 10; en el 9, 0.945 < 0.95 y 3 latentes.
+  - D3 mostró testigos falsos por dependencia w–t a través de otros padres de t.
+  - IT10-6c exige w ⫫̸ t | Z₁. El experimento 10 pasa en los bloques nuevos 600–800: 50/50, Wilson inferior 0.929, frente a 0.809 de la base.
