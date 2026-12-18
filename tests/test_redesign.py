@@ -1301,6 +1301,21 @@ def test_y_witness_conditions_on_other_parents_it106c():
     assert hits / 20 <= 0.1
 
 
+def test_y_witness_marginal_and_conditional_it109():
+    """IT10-9 (D4): si Z₁ trae un hijo c de t (s → c ← t, mal orientado), condicionar en c crea
+    dependencia w–t; con s ← L → t sin arista no debe haber testigo (antes: 13/20)."""
+    hits = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        n = 2000
+        w, w2, L = rng.laplace(size=n), rng.laplace(size=n), rng.normal(size=n)
+        s = w + w2 + 0.3 * L + rng.laplace(size=n)
+        t = L + rng.laplace(size=n)
+        c = s + t + rng.laplace(size=n)
+        hits += hyp.YWitness(np.column_stack([w, w2, s, c, t])).has_witness(2, 4, [3])
+    assert hits / 20 <= 0.1
+
+
 def test_y_witness_var_innovations_it108():
     """IT10-8: en series, el testigo Y sobre las innovaciones del VAR(1) ve w1 → s ← w2, s → t
     contemporáneos, y casi nunca lo ve con s ← L → t (L latente AR(0.8)); 20 semillas."""
