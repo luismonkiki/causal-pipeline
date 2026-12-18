@@ -7,6 +7,13 @@ import numpy as np
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_holdout(monkeypatch):
+    """IT10-5: los tests no corren los bloques de semillas nuevas de H10′ (subproceso del banco)."""
+    from causal_pipeline.benchmarks import level_h2
+    monkeypatch.setattr(level_h2, "HOLDOUT_OFFSETS", ())
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "slow: pruebas de escala (minutos)")
     config.addinivalue_line("markers", "bench: banco de validación Nivel A")

@@ -720,3 +720,7 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - Semillas nuevas: precisión de clase 1 0.872 → 0.895.
   - No pasa: HH1 queda con 8 invertidas y 7 correctas. La guardia de LiNGAM deja sin base a las correctas heterocedásticas.
   - **Hallazgo:** con semillas nuevas (offset 100), wip-10 da H10′ = 0.872 (34/39), FAIL. Las 5 falsas son pares con confusor latente (H4, HN2_scm30). Queda pendiente la decisión de Luis sobre evaluar H10′ también con semillas nuevas.
+- **IT10-5 (decisión de Luis, 2026-12-17).** H10′ se evalúa con las semillas del banco más un bloque de semillas nuevas (offset 100), que corre en un subproceso (`CAUSAL_BENCH_HOLDOUT`, por defecto `100`).
+  - El piso se mide con todos los bloques juntos, y la precisión de cada bloque es informativa.
+  - Si un bloque falla, H10′ queda NO_EVALUABLE.
+  - `edges_h10p.csv` lleva la columna `bloque`.

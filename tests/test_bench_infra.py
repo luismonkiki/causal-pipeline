@@ -264,3 +264,21 @@ def test_seed_offset_it104(monkeypatch):
     monkeypatch.setattr(level_h, "SEED_OFFSET", 100)
     assert level_h.sd(3) == 103
     assert level_h2.SPEC_BUILDERS["HH1"](2)[1] == ("HH1", 1, dict(mode="tabular", seed=101, large=False))
+
+
+def test_h10p_holdout_pooled_it105(monkeypatch):
+    """IT10-5: H10′ junta el bloque estándar con los de semillas nuevas; un bloque que falla
+    deja H10′ NO EVALUABLE."""
+    from causal_pipeline.benchmarks import level_h2
+    hold = ([dict(case="Hx", clase=1, correct=False, exists=False, latent=True, bloque="offset100")] * 3
+            + [dict(case="Hx", clase=1, correct=True, exists=True, latent=False, bloque="offset100")] * 7)
+    monkeypatch.setattr(level_h2, "HOLDOUT_OFFSETS", (100,))
+    monkeypatch.setattr(level_h2, "_holdout_block", lambda off: (list(hold), ""))
+    rows = _h10p_rows(monkeypatch, _GOOD)
+    assert abs(rows["precision_class1"].value - 17 / 20) < 1e-9
+    assert rows["precision_class1"].status == "FAIL"
+    assert rows["precision_class1_estandar"].value == 1.0
+    assert abs(rows["precision_class1_offset100"].value - 0.7) < 1e-9
+    monkeypatch.setattr(level_h2, "_holdout_block", lambda off: ([], "bloque offset 100: falló"))
+    rows = _h10p_rows(monkeypatch, _GOOD)
+    assert rows["sources_ok"].status == "NO_EVALUABLE"

@@ -417,6 +417,12 @@ causal-pipeline bench --level H2 --out /tmp/benchH2 --strict # clases 1–5 (H10
                                                              # clase 1 tiene < 5 relaciones)
 ```
 
+H10′ (IT10-5) se evalúa con las semillas del banco **más** un bloque de semillas nuevas
+(`CAUSAL_BENCH_HOLDOUT`, por defecto `100`). El bloque corre en un subproceso con
+`CAUSAL_BENCH_SEED_OFFSET=100`. El piso se mide con las aristas de todos los bloques juntos, y
+la precisión de cada bloque es informativa. Si un bloque falla, H10′ queda NO EVALUABLE.
+`CAUSAL_BENCH_HOLDOUT=""` apaga los bloques, pero así H10′ deja de ser el piso acordado.
+
 ### Tests
 
 ```bash

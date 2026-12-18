@@ -406,6 +406,12 @@ def _skip(case, req, why):
 
 H_SOURCES = ("H1", "H2", "H3", "H4", "H5", "H6", "H6b", "H7", "H8", "H9")
 H2_SOURCES = ("HF1", "HF2", "HF3", "HN2", "HR1")
+# IT10-5 (decisión de Luis): H10′ junta las semillas del banco con bloques de semillas nuevas.
+# Cada bloque corre en un subproceso con CAUSAL_BENCH_SEED_OFFSET=offset. "" apaga los bloques
+# (tests y el propio subproceso).
+HOLDOUT_OFFSETS = tuple(int(x) for x in os.environ.get("CAUSAL_BENCH_HOLDOUT", "100").replace(
+    " ", "").split(",") if x)
+HOLDOUT_EDGES: list[dict] = []
 # Estado de cada caso de origen de H10′ en este proceso: «ok» o «error». Lo llena
 # ``report.run_cases`` y, para los que faltan, ``_collect_sources``.
 SOURCE_STATUS: dict[str, str] = {}
@@ -500,7 +506,7 @@ def truth_category(E: pd.DataFrame) -> pd.Series:
 def _pooled_edges() -> pd.DataFrame:
     """Aristas con clase de todos los casos registrados en este proceso (las de H10′)."""
     recs = EDGES2 + [e for e in level_h.EDGES if "clase" in e and not e["case"].startswith("H10")]
-    E = pd.DataFrame(recs)
+    E = pd.DataFrame([{**r, "bloque": "estandar"} for r in recs] + HOLDOUT_EDGES)
     if E.empty:
         return E
     if "exists" not in E:
@@ -542,6 +548,34 @@ def _no_eval(metric, value, thr, comp, why) -> CaseResult:
                       status_override="NO_EVALUABLE", notes=f"NO EVALUABLE: {why}; bloquea la aprobación")
 
 
+def _holdout_block(offset: int) -> tuple[list[dict], str]:
+    """IT10-5: corre las fuentes de H10′ con ``offset`` en un subproceso aislado y devuelve
+    (aristas de H10′ con ``bloque``, motivo de fallo o "")."""
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory() as d:
+        env = {**os.environ, "CAUSAL_BENCH_SEED_OFFSET": str(offset), "CAUSAL_BENCH_HOLDOUT": "",
+               "PYTHONIOENCODING": "utf-8"}
+        cmd = [sys.executable, "-m", "causal_pipeline.cli", "bench", "--level", "H2", "--cases",
+               ",".join(H2_SOURCES + ("H10p",)), "--out", d]
+        pr = subprocess.run(cmd, env=env, cwd=str(root), capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
+        ep, rp = Path(d) / "edges_h10p.csv", Path(d) / "results.csv"
+        if not ep.exists() or not rp.exists():
+            return [], f"bloque offset {offset}: el subproceso no dejó resultados (código {pr.returncode})"
+        R = pd.read_csv(rp)
+        h = R[R.case == "H10p"]
+        if h.empty or (h.metric == "sources_ok").any() or (R.status == "ERROR").any():
+            return [], f"bloque offset {offset}: fallaron casos de origen"
+        E = pd.read_csv(ep)
+        E["bloque"] = f"offset{offset}"
+        return E.to_dict("records"), ""
+
+
 def case_H10p(n_seeds=1):
     """H10′ (decisiones de Luis, CLAUDE.md): NO EVALUABLE si falla cualquier caso de origen, si la
     clase 1 tiene < 5 relaciones o si no hay espurias por latente; si no, precisión de la clase 1
@@ -552,7 +586,13 @@ def case_H10p(n_seeds=1):
         return [_no_eval("sources_ok", len(H_SOURCES) + len(H2_SOURCES) - len(bad),
                          len(H_SOURCES) + len(H2_SOURCES), "==",
                          f"fallaron o no corrieron los casos de origen {', '.join(bad)}")]
-    E = pd.DataFrame(recs)
+    HOLDOUT_EDGES.clear()
+    for off in HOLDOUT_OFFSETS:
+        hr, err = _holdout_block(off)
+        if err:
+            return [_no_eval("sources_ok", 0, 1, "==", err)]
+        HOLDOUT_EDGES.extend(hr)
+    E = pd.DataFrame([{**r, "bloque": "estandar"} for r in recs] + HOLDOUT_EDGES)
     if E.empty:
         return [_no_eval("class1_edges", 0, H10P_MIN_CLASS1, ">=", "no hay aristas registradas")]
     if "exists" not in E:
@@ -588,6 +628,11 @@ def case_H10p(n_seeds=1):
     for met, val in (("precision_class1_wilson_lo95", lo), ("precision_class1_wilson_hi95", hi)):
         rows.append(CaseResult("H2", "H10p", met, val, float("nan"), "", False, 1, p0=False,
                                status_override="INFO", notes=wnote))
+    for b, g in c1.groupby("bloque", sort=False):  # IT10-5: precisión por bloque, informativa
+        kb = int(g.correct.sum())
+        rows.append(CaseResult("H2", "H10p", f"precision_class1_{b}", kb / len(g), float("nan"), "",
+                               False, 1, p0=False, status_override="INFO",
+                               notes=f"IT10-5 (informativo): bloque {b}: {kb}/{len(g)}"))
     rows.append(CaseResult("H2", "H10p", "precision_class1_exists_only", float(c1.exists.mean()),
                            float("nan"), "", False, 1, p0=False, status_override="INFO",
                            notes=f"informativo: {int(c1.exists.sum())}/{n1} aristas de la clase 1 "

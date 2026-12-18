@@ -50,6 +50,7 @@ def run_cases(level: str, cases: Sequence[str] | None = None, seeds: int | None 
     if level in ("H2", "all"):
         level_h2.EDGES2.clear()
         level_h2.EDGES_INFO.clear()
+        level_h2.HOLDOUT_EDGES.clear()
         registry.update({k: (v, level_h2.DEFAULT_SEEDS.get(k, 5)) for k, v in level_h2.CASES.items()})
     if cases:
         unknown = set(cases) - set(registry)
