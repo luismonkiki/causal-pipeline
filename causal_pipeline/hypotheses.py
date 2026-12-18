@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.6"  # IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
+HYP_SCHEMA_VERSION = "hyp-2.7"  # IT10-11: ajuste no lineal por Z (ajuste_no_lineal_no_rechaza); IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -79,7 +79,7 @@ PENALTIES = ("posible_confusor", "estacionalidad_comun", "entornos_estimados")
 INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posible",
               "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local",
               "sin_solapamiento_factores", "sin_testigo_y", "evidencia_clase1_insuficiente",
-              "markov_local_rechazado")
+              "markov_local_rechazado", "ajuste_no_lineal_no_rechaza")
 # Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
 ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
                   "estacionalidad_comun": "estacional"}
@@ -870,6 +870,9 @@ def generate_hypotheses(
         # IT10-10: Markov local con el pasado de la fuente (series con rezago ≥ 1, en D).
         row["_lm_p"] = (local_markov_p(Xd, confirm_design(s, t, lag, parents, mode, tau_max))
                         if mode == "timeseries" and lag >= 1 else np.nan)
+        # IT10-11: GCM con ajuste aditivo no lineal por Z (diseño R37, en D).
+        _y, _x, _Z, _ = confirm_design(s, t, lag, parents, mode, tau_max).build(Xd)
+        row["_nl_p"] = nonlinear_gcm_p(_x, _y, _Z)
         if row.pop("_fac_positivity", False):
             flags.append("sin_solapamiento_factores")
         if mode == "timeseries" and pd.notna(row.get("_mech_p")):
@@ -1109,6 +1112,31 @@ def gcm_p(x: np.ndarray, y: np.ndarray, Z: np.ndarray | None = None) -> float:
     if not np.isfinite(sd) or sd <= 0:
         return 1.0
     return float(2 * stats.norm.sf(abs(math.sqrt(n) * float(R.mean()) / sd)))
+
+
+NL_KNOTS = 5          # IT10-11: nodos (en cuantiles) de la base de B-splines por columna de Z
+
+
+def nonlinear_gcm_p(x: np.ndarray, y: np.ndarray, Z: np.ndarray | None = None,
+                    n_knots: int = NL_KNOTS) -> float:
+    """IT10-11: GCM (Shah y Peters 2020) con regresión aditiva no lineal sobre Z.
+
+    Cada columna de Z se expande en B-splines cúbicos (nodos en cuantiles, extrapolación
+    lineal); el espacio contiene a la regresión lineal. Corrige el tamaño del GCM lineal cuando
+    un confusor observado entra de forma no lineal (p. ej. Z y Z²). Sin Z, es el GCM lineal."""
+    if Z is None or not np.size(Z):
+        return gcm_p(x, y, None)
+    from sklearn.preprocessing import SplineTransformer
+    Z = np.asarray(Z, dtype=float).reshape(len(x), -1)
+    cols = []
+    for j in range(Z.shape[1]):
+        zj = Z[:, j:j + 1]
+        if np.unique(zj).size <= n_knots + 1:      # columna discreta o casi constante: lineal
+            cols.append(zj)
+            continue
+        cols.append(SplineTransformer(n_knots=n_knots, degree=3, knots="quantile",
+                                      extrapolation="linear", include_bias=False).fit_transform(zj))
+    return gcm_p(x, y, np.column_stack(cols))
 
 
 def local_markov_p(Xd: np.ndarray, des: "EdgeDesign", max_extra: int = 3) -> float:
@@ -1525,6 +1553,15 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
                     fl = str(H["flags"].iloc[i] or "")
                     fl = "" if fl == "nan" else fl
                     tag = "markov_local_rechazado"
+                    H.iat[i, H.columns.get_loc("flags")] = f"{fl};{tag}" if fl else tag
+                # IT10-11 (intersección-unión): también debe rechazar con el ajuste no lineal
+                # por Z, al mismo umbral BY de la fila.
+                nl = H["_nl_p"].iloc[i] if "_nl_p" in H else np.nan
+                if C[i] == "descartada[factores]" and np.isfinite(nl) and min(1.0, m[i] * nl) > cut:
+                    C[i] = "no_distinguible[no_lineal]"
+                    fl = str(H["flags"].iloc[i] or "")
+                    fl = "" if fl == "nan" else fl
+                    tag = "ajuste_no_lineal_no_rechaza"
                     H.iat[i, H.columns.get_loc("flags")] = f"{fl};{tag}" if fl else tag
             else:
                 # 8b (guardia de factores): la dependencia solo aparece al condicionar en un

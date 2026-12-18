@@ -1374,3 +1374,26 @@ def test_class1_q_threshold_it107():
     assert out.clase.iloc[5] == 3 and "evidencia_clase1_insuficiente" in out["flags"].iloc[5]
     assert (out.clase.iloc[:5] == 1).all()
     assert not out["flags"].iloc[:5].str.contains("evidencia_clase1_insuficiente").any()
+
+
+def _sim_nl_conf(r, eff):
+    rng = np.random.default_rng(1000 + r)
+    n = 500
+    z = rng.standard_normal(n)
+    x = 0.5 * z + 1.0 * (z ** 2 - 1) + rng.standard_normal(n)
+    y = -0.5 * z + 0.9 * (z ** 2 - 1) + eff * x + rng.standard_normal(n)
+    return x, y, z[:, None]
+
+
+def test_nonlinear_gcm_it1011():
+    """IT10-11: con confusión observada Z, Z², el GCM lineal pierde el tamaño y el aditivo no.
+    Pisos fijados antes de medir: nulo ≤ 0.15, verdadera ≥ 0.8 (medido: 3/20 y 20/20)."""
+    from causal_pipeline.hypotheses import gcm_p, nonlinear_gcm_p
+    lin0 = np.mean([gcm_p(*_sim_nl_conf(r, 0.0)) < 0.05 for r in range(20)])
+    nl0 = np.mean([nonlinear_gcm_p(*_sim_nl_conf(r, 0.0)) < 0.05 for r in range(20)])
+    nl1 = np.mean([nonlinear_gcm_p(*_sim_nl_conf(r, 0.3)) < 0.05 for r in range(20)])
+    assert lin0 >= 0.8          # la falla que se corrige
+    assert nl0 <= 0.15
+    assert nl1 >= 0.8
+    x, y, _ = _sim_nl_conf(0, 0.3)
+    assert nonlinear_gcm_p(x, y, None) == pytest.approx(gcm_p(x, y, None))
