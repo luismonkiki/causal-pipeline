@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.8"  # IT10-12: IU ampliada sin posibles colisionadores (z_sin_colisionadores_no_rechaza); IT10-11: ajuste no lineal por Z (ajuste_no_lineal_no_rechaza); IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
+HYP_SCHEMA_VERSION = "hyp-2.9"  # IT10-13: la clase 1 exige ≥ 2 testigos Y (Y_MIN_WIT); IT10-12: IU ampliada sin posibles colisionadores (z_sin_colisionadores_no_rechaza); IT10-11: ajuste no lineal por Z (ajuste_no_lineal_no_rechaza); IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -1104,6 +1104,7 @@ LM_ALPHA = 0.05     # IT10-10: rechazo de la prueba de Markov local (opción est
 CLASS1_Q_DIV = 5     # IT10-7: la clase 1 exige q_BY ≤ q_level/5 (0.01 por defecto)
 Y_ALPHA_DEP = 0.01    # IT10-6: rechazos del testigo Y (Bonferroni sobre los candidatos w)
 Y_P_INDEP = 0.20      # IT10-6: aceptación de independencia (estricta: p > 0.20)
+Y_MIN_WIT = 2         # IT10-13: testigos Y distintos que exige la clase 1 (robustez ante cancelaciones)
 
 
 def gcm_p(x: np.ndarray, y: np.ndarray, Z: np.ndarray | None = None) -> float:
@@ -1233,8 +1234,15 @@ class YWitness:
         self._coll[s] = out
         return out
 
-    def has_witness(self, s: int, t: int, z1: Sequence[int]) -> bool:
+    def has_witness(self, s: int, t: int, z1: Sequence[int], min_wit: int | None = None) -> bool:
+        """IT10-13: al menos ``min_wit`` (por defecto ``Y_MIN_WIT``) testigos distintos."""
+        k = Y_MIN_WIT if min_wit is None else int(min_wit)
+        return self.n_witnesses(s, t, z1, stop_at=k) >= k
+
+    def n_witnesses(self, s: int, t: int, z1: Sequence[int], stop_at: int | None = None) -> int:
+        """Número de testigos w que cumplen las condiciones de IT10-6c (corta en ``stop_at``)."""
         X = self.X
+        n = 0
         z1 = [z for z in z1 if z not in (s, t)]
         zc = [s] + z1
         for w in sorted(self._colliders(s)):
@@ -1245,8 +1253,10 @@ class YWitness:
             if p_wt >= self.alpha:
                 continue
             if gcm_p(X[:, w], X[:, t], X[:, zc]) > Y_P_INDEP:
-                return True
-        return False
+                n += 1
+                if stop_at is not None and n >= stop_at:
+                    return n
+        return n
 
 
 def _r2_x_on_z(x: np.ndarray, Z: np.ndarray) -> float:
