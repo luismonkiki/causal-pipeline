@@ -748,4 +748,6 @@ Ver `report.md` del banco (sección «Dónde falla»). Resumen en `work/iter/cod
   - Motivo: D8b, HH2 X3 → X1, donde los dos diseños condicionaban en hijos mal orientados (modo D4).
   - La primera regla (quitar todos los vecinos comunes) no pasó su prueba unitaria porque también quitaba al confusor verdadero; se corrigió en la fase de diseño, antes de correr el banco.
   - Experimento 16 (bloques 3100–3300): idéntico a la base (55/59). En el bloque 300 (desarrollo) quita HH2 X3 → X1 sin cambiar otra fila.
+- **IT10-13 (NO integrado; rama `exp-it10-13`).** Exigir ≥ 2 testigos Y: la prueba unitaria dio 12/20 con piso 0.8; se rechazó en diseño. La cancelación de caminos con latentes (D9) queda como límite conocido del testigo Y.
+- **IT10-14 (decisión de Luis, 18 dic).** HH1 y HH2 entran a H10′: sus aristas van a `EDGES2` y los dos casos están en `H2_SOURCES` (corren en cada bloque de holdout). Banco estándar: la clase 1 de H10′ pasa de 25 a 29 aristas (29/29).
 - **IT10-9 (experimento 13, NO integrado; rama `exp-it10-9`).** El testigo Y con dependencia marginal además de la condicional perdió una verdadera de H4 sin quitar falsas: 0.933 frente a 0.935.
