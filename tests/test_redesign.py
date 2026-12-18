@@ -1302,12 +1302,15 @@ def test_y_witness_conditions_on_other_parents_it106c():
 
 
 def test_class1_q_threshold_it107():
-    """IT10-7: una fila de la clase 1 con q_BY entre q/5 y q baja a la clase 3 (bandera INFO)."""
-    H = pd.DataFrame({"eje_A": ["replicada"] * 2, "eje_B": ["tiempo"] * 2,
-                      "eje_C": ["descartada[factores]"] * 2, "dep_q": [0.001, 0.03],
-                      "flags": ["", ""]})
-    H["clase"] = [hyp.edge_class(a, b, c) for a, b, c in zip(H.eje_A, H.eje_B, H.eje_C)]
-    assert H.clase.tolist() == [1, 1]
+    """IT10-7: en ``_axes``, una fila de la clase 1 con q_BY entre q/5 y q baja a la clase 3."""
+    from types import SimpleNamespace
+    p = np.array([1e-9] * 5 + [0.004] + [0.9] * 4)
+    H = pd.DataFrame({"dep_p": p, "dep_p_factores": p, "_fac_ok": True, "flags": "",
+                      "direction_basis": "tiempo"})
     q = 0.05
-    weak = (H["clase"].to_numpy() == 1) & ~(H["dep_q"].to_numpy(dtype=float) <= q / hyp.CLASS1_Q_DIV)
-    assert weak.tolist() == [False, True]
+    out = hyp._axes(H, q, SimpleNamespace(available=True))
+    assert out.eje_A.iloc[5] == "replicada" and out.eje_C.iloc[5] == "descartada[factores]"
+    assert q / hyp.CLASS1_Q_DIV < out.dep_q.iloc[5] <= q
+    assert out.clase.iloc[5] == 3 and "evidencia_clase1_insuficiente" in out["flags"].iloc[5]
+    assert (out.clase.iloc[:5] == 1).all()
+    assert not out["flags"].iloc[:5].str.contains("evidencia_clase1_insuficiente").any()
