@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.9"  # IT10-12: IU ampliada sin posibles colisionadores (z_sin_colisionadores_no_rechaza); IT10-11: ajuste no lineal por Z (ajuste_no_lineal_no_rechaza); IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
+HYP_SCHEMA_VERSION = "hyp-2.9"  # IT11-6b: via de invarianza al eje C (descartada[invarianza], base invarianza); IT10-12: IU ampliada sin posibles colisionadores (z_sin_colisionadores_no_rechaza); IT10-11: ajuste no lineal por Z (ajuste_no_lineal_no_rechaza); IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -315,7 +315,7 @@ def lingam_orientation_agrees(per_algorithm: dict, source: str, target: str) -> 
 
 
 AXIS_B = {"tiempo": "tiempo", "lingam": "no_gaussianidad", "cpdag": "v_estructura",
-          "prior": "prior", "ninguna": "ninguna"}
+          "prior": "prior", "ninguna": "ninguna", "invarianza": "invarianza"}
 
 
 def axis_B(basis: str) -> str:
@@ -1381,7 +1381,8 @@ def _dml_confirm(y: np.ndarray, x: np.ndarray, Z: np.ndarray, seed: int) -> dict
 
 SUPUESTO_B = {"tiempo": "muestreo a la escala causal", "no_gaussianidad":
               "linealidad y ruidos independientes no gaussianos", "v_estructura": "fidelidad",
-              "prior": "conocimiento previo correcto"}
+              "prior": "conocimiento previo correcto",
+              "invarianza": "el entorno actúa sobre la causa y no sobre el efecto por otra vía"}
 SUPUESTO_C = {"descartada[factores]": "el confusor es un factor estático pervasivo (carga en ≥ 4 "
                                      "series, sin rezagos propios) y queda capturado por los "
                                      "factores; el factor no es una cadena de series observadas",
@@ -1564,8 +1565,7 @@ def _invariance_route(H: pd.DataFrame, C: list, A: list, artefact, pA: np.ndarra
         ok = (np.isfinite(inf_p[i]) and inf_p[i] <= cut
               and np.isfinite(inv_p[i]) and inv_p[i] > INV_ALPHA
               and np.isfinite(rev_p[i]) and rev_p[i] <= INV_ALPHA
-              and not (isinstance(icp, (bool, np.bool_)) and not icp)
-              and str(H["eje_B"].iloc[i]) not in ("ninguna", "", "nan"))
+              and not (isinstance(icp, (bool, np.bool_)) and not icp))
         if not ok:
             continue
         if np.isfinite(lm[i]) and lm[i] < LM_ALPHA:
@@ -1579,6 +1579,11 @@ def _invariance_route(H: pd.DataFrame, C: list, A: list, artefact, pA: np.ndarra
             continue
         C[i] = "descartada[invarianza]"
         _flag(H, i, "confusion_descartada_por_invarianza")
+        # IT11-6b (condición 5′): sin otra base, la asimetría directa invariante / inversa no
+        # invariante orienta s → t (Ghassami et al. 2017).
+        if str(H["eje_B"].iloc[i]) in ("ninguna", "", "nan"):
+            H.iat[i, H.columns.get_loc("eje_B")] = "invarianza"
+            H.iat[i, H.columns.get_loc("direction_basis")] = "invarianza"
     return C
 
 def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:

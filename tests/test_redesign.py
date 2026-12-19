@@ -1429,3 +1429,41 @@ def test_collider_free_designs_it1012():
 
     assert rate(0.0) <= 0.15
     assert rate(0.3) >= 0.8
+
+
+def _it116_data(kind, seed, n=1500):
+    rng = np.random.default_rng(seed)
+    u = lambda: rng.uniform(-np.sqrt(3), np.sqrt(3), n)
+    env = rng.integers(0, 3, n)
+    mu = np.array([0.0, 1.0, 2.0])[env]
+    L = u()
+    if kind == "causal":
+        s = mu + u(); t = 0.8 * s + u()
+    else:  # confusor oculto, E sobre s
+        s = mu + L + u(); t = L + u()
+    df = pd.DataFrame({"s": s, "t": t, "d": 0.6 * s + u(), "c": 0.7 * t + u()})
+    return df, pd.Series(env.astype(str), name="entorno")
+
+
+def test_invariance_route_it116():
+    """IT11-6b. Medido (informe_11, bloque 3500, 20 réplicas): causal 16/20; confusor, E sobre t
+    e invertida 0/20. Aquí una réplica de cada uno (semillas del bloque 3500)."""
+    import warnings
+    out = {}
+    for kind, seed in (("causal", 3500), ("confusor", 3520)):
+        df, env = _it116_data(kind, seed)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            h = generate_hypotheses(df, mode="tabular", environments=env, seed=seed).hypotheses
+        st = h[(h.source == "s") & (h.target == "t")]
+        out[kind] = st
+    c = out["causal"]
+    assert (c.eje_C == "descartada[invarianza]").any() and (c.clase == 1).any()
+    f = out["confusor"]
+    assert not ((f.clase == 1).any())
+    # sin entornos del usuario la vía no actúa
+    df, _ = _it116_data("causal", 3500)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        h0 = generate_hypotheses(df, mode="tabular", seed=3500).hypotheses
+    assert not (h0.eje_C == "descartada[invarianza]").any()
