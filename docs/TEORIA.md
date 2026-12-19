@@ -1,5 +1,8 @@
 # `causal_pipeline`: teoría, arquitectura y programa de validación para descubrimiento causal automatizado
 
+> **Actualización (18 dic 2026):** los hallazgos de las vueltas 9 a 11 (calibración de pruebas, testigo Y, salvaguardas, resultado de cierre, invarianza, potencia y datos reales) están consolidados en la **sección 15**. Donde contradigan secciones anteriores, manda la sección 15.
+
+
 **Versión:** rediseño conceptual basado en `TEORIA_ampliada.md`  
 **Propósito:** especificación metodológica para evolucionar el pipeline; no afirma que las propuestas estén implementadas ni validadas.
 
@@ -746,3 +749,121 @@ Este orden es una propuesta de trabajo, no una afirmación de que los métodos n
 Este documento es una cartera y especificación de validación, no una certificación de que cada técnica sea correcta para cada dataset. El modo principal debe seguir funcionando sin que el usuario declare tratamiento, resultado o hipótesis de dominio. Los metadatos temporales/de panel/intervención pueden mejorar la elección de métodos, pero deben quedar registrados como metadatos y nunca inferirse con certeza cuando son ambiguos.
 
 El criterio de éxito de `causal_pipeline` no es producir el grafo más denso ni el más dirigido. Es producir el conjunto más informativo de estructuras candidatas que pueda defenderse con los datos disponibles, identificar dónde los métodos fallan, controlar falsos descubrimientos y abstenerse de inventar flechas.
+
+## 15. Hallazgos de las vueltas 9 a 11 (actualización del 18 de diciembre de 2026)
+
+Esta sección consolida lo que se aprendió después de la 8b. El detalle (diseños, tablas, criterios pre-registrados e interpretaciones) está en `informes/iter/informe_09.md`, `informe_10.md` e `informe_11.md`. Los hallazgos que no hay que redescubrir también están en la skill `auditoria-supuestos`.
+
+### 15.1 Calibración de las pruebas de independencia condicional (IT9-8; informe_09)
+- **Ninguna prueba está calibrada en todos los escenarios** (Shah y Peters 2020). Tamaño bajo H0 con α = 0.05:
+  - Fisher z: 0.46 con heterocedasticidad, 0.36 con autocorrelación sin modelar, 1.0 con confusión no lineal;
+  - con heterocedasticidad, solo `robust` (GCM con varianza de White) queda calibrada (0.038);
+  - con autocorrelación, solo `neff`.
+- **La confusión no lineal no es un problema de calibración sino de especificación.** Ninguna prueba lineal la quita; hace falta ajustar no linealmente por Z (§15.4, IT10-11).
+
+### 15.2 Dirección (IT10-2 y IT10-3; informe_10)
+- **LiNGAM orienta al revés** con ruido de localización y escala (heterocedástico).
+- **PC con Fisher z** crea v-estructuras falsas con heterocedasticidad y con confusión no lineal. En HH2, 26 de las 26 erróneas vienen de ahí.
+- **Retirar la base LiNGAM no basta** si el reemplazo usa la misma prueba mal calibrada. El GCM lineal no arregla la confusión no lineal y tiene menos potencia que Fisher z con datos lineales (experimentos 5 a 7, no integrados).
+- **En datos reales esto se confirmó:** la mayoría de las orientaciones de la clase 3 vienen de la no gaussianidad, y ahí aparecen las inversiones (Sachs; suelos: yeso ↔ conductividad). Ver §15.9, E1.
+
+### 15.3 Exclusión de la confusión: factores y testigo Y (IT10-6c, IT10-8, IT10-9, IT10-13, D9 y D10; informe_10)
+- **`descartada[factores]`** solo excluye factores pervasivos. Un latente local, con 2 o 3 hijos, es invisible para esa guardia por diseño.
+- **Lo que excluye un latente local es un testigo de estructura Y** (Mani, Cooper y Spirtes 2006; Zhang 2008). Se pide:
+  - w ⟂ w2 y w ⫫̸ w2 | s;
+  - **w ⫫̸ t | Z₁**, donde Z₁ son los otros padres de t. Exigir solo la dependencia marginal fabrica testigos por caminos a través de otros padres (D3);
+  - w ⟂ t | {s} ∪ Z₁.
+- **En series,** el testigo se evalúa sobre las innovaciones del VAR (IT10-8).
+- **Límite conocido:** las casi-violaciones de fidelidad. Una cancelación de caminos hace pasar por independiente una dependencia (D9: el testigo X6 tenía r marginal ≈ 0.01 pese a tener relaciones con sus hermanos).
+  - Exigir 2 testigos (IT10-13) no lo resuelve: se rechazó en diseño (12/20).
+  - **Las dos falsas de la corrida de cierre son de este tipo.**
+- **Costo:** la clase 1 tabular se reduce a cerca de un tercio, y el resto pasa a la clase 3.
+
+### 15.4 Salvaguardas sobre la clase 1 (IT10-10, IT10-11 e IT10-12; informe_10)
+- **Markov local (IT10-10).** En series con rezago ≥ 1, si el pasado de la fuente predice t dado Z ∪ {s}, la fila no entra a la clase 1 (confusor persistente o padre omitido).
+- **Ajuste no lineal por Z (IT10-11).** Además del ajuste lineal, la dependencia debe sostenerse con un GCM sobre B-splines cúbicas aditivas de Z, al mismo umbral BY.
+- **Z sin posibles colisionadores (IT10-12).** Si un vecino común c de s y t está en Z, la dependencia debe sostenerse también con Z∖{c}, uno a la vez. Quitar todos a la vez elimina también al confusor verdadero (la primera regla falló su prueba unitaria: 20/20 falsas).
+
+### 15.5 Multiplicidad y umbral de la clase 1 (IT10-5 e IT10-7; informe_10)
+- **BY controla la FDR sobre todas las replicadas,** no sobre el subconjunto de la clase 1 (Benjamini y Bogomolov 2014). La clase 1 usa su propio umbral: q/5 (`CLASS1_Q_DIV = 5`).
+- **Un piso evaluado con pocas aristas es optimista.** Para que el Wilson inferior al 95 % llegue a 0.90 hacen falta n ≥ 35 aristas sin errores, unas 56 con 1 error o unas 75 con 2.
+
+### 15.6 Protocolo de evaluación y resultado de cierre (informe_10)
+- **Correcta** = la arista existe en el modelo verdadero y tiene la dirección correcta. La precisión por solo existencia es informativa.
+- **Bloques de semillas:**
+  - de desarrollo (ya vistos);
+  - de confirmación (uno nuevo por experimento);
+  - de cierre (1000, 1100, 1200, 2000, 2100, 2200 y 2300), usados **una sola vez**.
+- **El criterio se fija antes de correr y no se ajusta.**
+- **Resultado de cierre** (wip-10 = 97c3191): clase 1 con **102/104 correctas = 0.981, IC de Wilson al 95 % [0.933, 0.995]**. La meta (Wilson inferior ≥ 0.90) se cumple. Las 2 falsas son de confusor latente; ninguna está invertida.
+- **Advertencia:** Wilson no corrige la agrupación por réplica. Como sensibilidad, sin el bloque más grande quedan 70/71, con Wilson inferior 0.924.
+
+### 15.7 Invarianza entre entornos (IT11-6; informe_11). Estado: investigación
+- **La teoría** (Peters, Bühlmann y Meinshausen 2016; Ghassami et al. 2017): si el entorno E desplaza a s y no actúa sobre t, la regresión t ~ s + pa(t) es invariante y la inversa no. La asimetría orienta y excluye la confusión.
+- **En la práctica:**
+  - con un solo padre, funciona (prueba unitaria: causal 16/20; confusor, E sobre t e invertida 0/20);
+  - en DAG realistas (caso HE1) su recall es ≈ 0, porque la prueba usa los padres de t **estimados**, y cualquier padre omitido o hijo mal orientado rompe la invarianza (n = 1500 tiene potencia para detectarlo);
+  - ICP, además, no prueba la exclusión: `icp_parent = True` aparece en aristas falsas cuyo destino está desplazado.
+- **Lo que haría falta:** búsqueda tipo ICP sobre subconjuntos de la frontera de Markov y una prueba de exclusión. No está integrada.
+
+### 15.8 Potencia y tamaño de muestra (IT11-7; informe_11)
+- **Teoría** (Fisher z unilateral al umbral BY): el n mínimo crece con 1/atanh(r)² y solo de forma logarítmica con el número de candidatas.
+  - r = 0.5: n ≈ 100;
+  - r = 0.3: n ≈ 300;
+  - r = 0.2: n ≈ 700;
+  - r = 0.1: n ≈ 2,700;
+  - r = 0.05: n ≈ 11,000.
+
+  Pasar de 10 a 500 variables sube n en ≈ 15 %.
+- **Medido** (SCM lineal ER, p de 10 a 60, n de 500 a 10,000):
+  - recall de las clases 1+3: de 0.41–0.58 (n = 500) a 0.57–0.81 (n = 10,000);
+  - precisión de las clases 1+3: 0.83 (Wilson [0.81, 0.85]);
+  - por fuerza: r ≥ 0.3 desde n = 500; r de 0.2 a 0.3 con n ≈ 1,000–2,000; r de 0.1 a 0.2 con n ≈ 5,000–10,000.
+- **El límite de la clase 1 es estructural, no de tamaño de muestra.** Su recall (0–8 %) no crece con n: hace falta un testigo Y o un factor pervasivo, y en grafos dispersos casi no aparecen.
+- **Consecuencia:** en datos reales, la clase 1 necesita información externa (entornos o intervenciones, exógenas, orden temporal). Sin ella, que esté vacía es el comportamiento honesto.
+
+### 15.9 Datos reales: lo que se observó (IT11-2, IT11-5 e IT11-10; informe_11)
+- **GATS** (comercio agrícola T-MEC, mensual 1994–2025, 21 series):
+  - 6 aristas en D y ninguna replica en C;
+  - el placebo con sustitutos de fase aleatoria da 0;
+  - con n ≈ 190 por mitad solo se detecta r ≳ 0.28.
+- **Sachs (2005):**
+  - clase 1 = 0;
+  - clase 3 con 6/20 correctas: los supuestos se violan (intervenciones mezcladas, retroalimentación, nodos no medidos).
+- **Suelos (HWSD v2, D1):**
+  - de 57,116 filas, solo 564 perfiles distintos;
+  - las identidades de textura salen como artefacto;
+  - ORG_CARBON → CEC_SOIL y ORG_CARBON → BULK (−) aparecen con la dirección correcta;
+  - yeso ↔ conductividad sale invertida;
+  - las identidades por cociente no se detectan.
+- **Errores y causas** (síntesis del Teórico):
+  - **E1:** la orientación por LiNGAM en la clase 3;
+  - **E2:** la detección de determinismo es solo lineal;
+  - **E3:** la clase 1 está vacía, que es el límite de §15.8;
+  - **E4:** la compuerta de linealidad es quizá redundante con IT10-11;
+  - **E5:** invarianza (§15.7);
+  - **E6:** pseudorréplica no avisada;
+  - **E7:** la precisión de la clase 3 baja en datos reales.
+- **Ningún error afectó a la clase 1:** no hubo ninguna arista falsa de la clase 1 en datos reales.
+
+### 15.10 Datos de entrada: reglas
+- **Ceros:** los flujos truncados (ceros eliminados) fabrican dependencia; los meses sin registro se llenan con 0 explícito.
+- **Duplicados:** las filas duplicadas o los valores representativos repetidos son **pseudorréplica**. Inflan la significancia sin aportar información; se quitan los duplicados o se avisa.
+- **Aumento sintético:** los datos sintéticos generados de la misma muestra **no agregan información** (desigualdad de procesamiento de datos). Sí inflan n y fabrican falsos positivos, y la división D/C pierde su independencia. Usos legítimos de lo sintético:
+  - validar métodos con verdad conocida;
+  - planear el tamaño de muestra;
+  - privacidad.
+- **Valores derivados:** si una variable se calculó con fórmulas de otras (por ejemplo, funciones de pedotransferencia), sus relaciones pueden reflejar la construcción y no la naturaleza (supuesto de medición).
+
+### 15.11 Qué se promete hoy
+- **Clase 1:** «sin confusor detectado bajo los supuestos y diagnósticos declarados». Precisión validada: 0.98 (Wilson inferior 0.93) en simulación. Es una capa estrecha.
+- **Clase 3:** dependencia replicada y dirigida, no distinguible de confusión. Precisión de 0.83 en simulación lineal y de 0.30 en Sachs. Su uso oficial como capa de «indicios» está **pendiente de decisión de Luis** (punto 5).
+- **La clase no es una probabilidad.** La frecuencia con que acierta cada clase es una propiedad del método en el banco, no de cada par en los datos del usuario.
+
+### 15.12 Preguntas teóricas abiertas
+1. Validar la orientación por no gaussianidad fila por fila (independencia de residuos) antes de usarla como base (E1).
+2. Detectar determinismo también en log, para cocientes y productos (E2).
+3. Decidir si la compuerta de linealidad sigue haciendo falta con el GCM no lineal (E4).
+4. Invarianza con búsqueda sobre subconjuntos y prueba de exclusión (E5).
+5. Exógenas declaradas (por ejemplo, el clima) como anclas para la clase 1 en datos reales.
+6. Corregir el IC de la precisión por la agrupación por réplica (bootstrap por semilla).
