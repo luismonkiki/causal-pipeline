@@ -42,7 +42,7 @@ __all__ = ["generate_hypotheses", "HypothesisResult", "evidence_level", "LEVEL_L
            "direction_basis", "axis_B", "axis_A", "edge_class", "CLASS_LABELS",
            "HYP_SCHEMA_VERSION", "HYP_COLUMNS"]
 
-HYP_SCHEMA_VERSION = "hyp-2.8"  # IT10-12: IU ampliada sin posibles colisionadores (z_sin_colisionadores_no_rechaza); IT10-11: ajuste no lineal por Z (ajuste_no_lineal_no_rechaza); IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
+HYP_SCHEMA_VERSION = "hyp-2.9"  # IT10-12: IU ampliada sin posibles colisionadores (z_sin_colisionadores_no_rechaza); IT10-11: ajuste no lineal por Z (ajuste_no_lineal_no_rechaza); IT10-10: Markov local con el pasado de la fuente (markov_local_rechazado); IT10-8: testigo Y en series (innovaciones del VAR); IT10-7: umbral de la clase 1; IT10-6c: testigo de estructura Y para la clase 1 (sin_testigo_y)
 # hyp-2.2 (IT9-3): + subestado_clase5 (hyp-2.1: supuestos_requeridos, diagnosticos_fallidos)
 LEVEL_LABELS = {0: "asociacion", 1: "estable", 2: "replicada", 3: "sobrevive_controles",
                 4: "invariante"}
@@ -80,7 +80,9 @@ INFO_FLAGS = ("retroalimentacion", "firma_simetrica", "agregacion_temporal_posib
               "icp_rechaza_todo", "desacuerdo_mitades", "posible_confusor_local",
               "sin_solapamiento_factores", "sin_testigo_y", "evidencia_clase1_insuficiente",
               "markov_local_rechazado", "ajuste_no_lineal_no_rechaza",
-              "z_sin_colisionadores_no_rechaza")
+              "z_sin_colisionadores_no_rechaza", "confusion_descartada_por_invarianza",
+              "invarianza_markov_local_rechazado", "invarianza_no_lineal_no_rechaza",
+              "invarianza_z_sin_colisionadores_no_rechaza")
 # Eje A = «artefacto» (REDISENO §1.1): determinista, estacional o prior
 ARTEFACT_FLAGS = {"deterministic": "determinista", "prior_violation": "prior",
                   "estacionalidad_comun": "estacional"}
@@ -822,6 +824,8 @@ def generate_hypotheses(
             else:
                 inf_p = env_informative_p(prewhiten(x, tau_max) if mode == "timeseries" else x, ev)
                 inv_p = invariance_test(y, x, Z, ev)
+                # IT11-6: invarianza inversa (s ~ t + Z); con E sobre la causa debe rechazar.
+                row["_inv_rev_p"] = invariance_test(x, y, Z, ev)
                 if pd.notna(inv_p) and inv_p < 0.05:
                     status = "no_invariante"
                 elif pd.notna(inf_p) and inf_p < 0.05:
@@ -834,7 +838,7 @@ def generate_hypotheses(
                         flags.append("icp_rechaza_todo")
                     row["icp_note"] = note
         row.update(invariance_status=status, invariance_p=inv_p, env_informative_p=inf_p,
-                   icp_parent=icp)
+                   icp_parent=icp, _env_user=bool(env_c is not None and env_info.get("kind") == "usuario"))
         # R43: banderas
         if "deterministic" in str(r.flags):
             flags.append("deterministic")
@@ -1101,6 +1105,7 @@ def _axis_inputs(Xc: np.ndarray, Xd: np.ndarray, fm, names: list[str], s: int, t
 
 
 LM_ALPHA = 0.05     # IT10-10: rechazo de la prueba de Markov local (opción estricta)
+INV_ALPHA = 0.05    # IT11-6: nivel de las pruebas de invarianza directa e inversa
 CLASS1_Q_DIV = 5     # IT10-7: la clase 1 exige q_BY ≤ q_level/5 (0.01 por defecto)
 Y_ALPHA_DEP = 0.01    # IT10-6: rechazos del testigo Y (Bonferroni sobre los candidatos w)
 Y_P_INDEP = 0.20      # IT10-6: aceptación de independencia (estricta: p > 0.20)
@@ -1379,7 +1384,10 @@ SUPUESTO_B = {"tiempo": "muestreo a la escala causal", "no_gaussianidad":
               "prior": "conocimiento previo correcto"}
 SUPUESTO_C = {"descartada[factores]": "el confusor es un factor estático pervasivo (carga en ≥ 4 "
                                      "series, sin rezagos propios) y queda capturado por los "
-                                     "factores; el factor no es una cadena de series observadas"}
+                                     "factores; el factor no es una cadena de series observadas",
+              "descartada[invarianza]": "los entornos los declara el usuario y son exógenos; el "
+                                        "entorno no actúa sobre el destino ni sobre un confusor por "
+                                        "otra vía (exclusión), y no hay casi-violaciones de fidelidad"}
 
 
 def _text(r, mode: str) -> str:
@@ -1522,6 +1530,57 @@ def axis_A_two_designs(p_sin: np.ndarray, p_con: np.ndarray) -> np.ndarray:
     return np.where(m > 0, np.minimum(1.0, np.maximum(m, 1) * lo), np.nan)
 
 
+
+def _flag(H: pd.DataFrame, i: int, tag: str) -> None:
+    fl = str(H["flags"].iloc[i] or "")
+    fl = "" if fl == "nan" else fl
+    H.iat[i, H.columns.get_loc("flags")] = f"{fl};{tag}" if fl else tag
+
+
+def _invariance_route(H: pd.DataFrame, C: list, A: list, artefact, pA: np.ndarray,
+                      q_level: float) -> list:
+    """IT11-6: segunda vía al eje C = «descartada[invarianza]» (Peters et al. 2016; Ghassami et
+    al. 2017). Solo con entornos del usuario y solo sobre filas replicadas que quedarían
+    «no_distinguible» (o «no_distinguible[sin_testigo_y]»). Exige: entorno informativo sobre s
+    al umbral BY de la fila; invarianza directa no rechazada (p > INV_ALPHA); invarianza inversa
+    rechazada (p ≤ INV_ALPHA: prueba positiva de potencia y dirección); ICP no contradice; eje B
+    con base; y las salvaguardas de IT10-10/11/12."""
+    if "_env_user" not in H or not H["_env_user"].fillna(False).astype(bool).any():
+        return C
+    rep = np.array([a == "replicada" for a in A])
+    famA = np.array([not a for a in artefact]) & np.isfinite(pA)
+    nA = int(famA.sum())
+    if not rep.any() or nA == 0:
+        return C
+    cut = q_level * int(rep.sum()) / (nA * float(np.sum(1.0 / np.arange(1, nA + 1))))
+    col = lambda k: H[k].to_numpy(dtype=float) if k in H else np.full(len(H), np.nan)
+    inf_p, inv_p, rev_p = col("env_informative_p"), col("invariance_p"), col("_inv_rev_p")
+    lm, nl, rp = col("_lm_p"), col("_nl_p"), col("_red_p")
+    user = H["_env_user"].fillna(False).astype(bool).to_numpy()
+    for i in np.flatnonzero(rep & user):
+        if C[i] not in ("no_distinguible", "no_distinguible[sin_testigo_y]"):
+            continue
+        icp = H["icp_parent"].iloc[i] if "icp_parent" in H else np.nan
+        ok = (np.isfinite(inf_p[i]) and inf_p[i] <= cut
+              and np.isfinite(inv_p[i]) and inv_p[i] > INV_ALPHA
+              and np.isfinite(rev_p[i]) and rev_p[i] <= INV_ALPHA
+              and not (isinstance(icp, (bool, np.bool_)) and not icp)
+              and str(H["eje_B"].iloc[i]) not in ("ninguna", "", "nan"))
+        if not ok:
+            continue
+        if np.isfinite(lm[i]) and lm[i] < LM_ALPHA:
+            _flag(H, i, "invarianza_markov_local_rechazado")
+            continue
+        if np.isfinite(nl[i]) and nl[i] > cut:
+            _flag(H, i, "invarianza_no_lineal_no_rechaza")
+            continue
+        if np.isfinite(rp[i]) and rp[i] > cut:
+            _flag(H, i, "invarianza_z_sin_colisionadores_no_rechaza")
+            continue
+        C[i] = "descartada[invarianza]"
+        _flag(H, i, "confusion_descartada_por_invarianza")
+    return C
+
 def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
     """Ejes A/B/C y clase (R52′). Eje C en esta vuelta: solo la fuente P0 (F1, factores).
 
@@ -1618,6 +1677,7 @@ def _axes(H: pd.DataFrame, q_level: float, fm) -> pd.DataFrame:
                 # 8b (guardia de factores): la dependencia solo aparece al condicionar en un
                 # puntaje estimado (posible colisionador o error de medida): no descarta nada.
                 C[i] = "no_distinguible[solo_con_factores]"
+    C = _invariance_route(H, C, A, artefact, pA, q_level)
     for i, c in enumerate(C):
         if c.startswith("indicada"):
             alt = class2_alternatives(H.iloc[i])
