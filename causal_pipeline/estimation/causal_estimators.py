@@ -63,8 +63,9 @@ def identify_with_dowhy(
 
     # Construir modelo causal
     if graph is not None:
-        # Convertir matriz de adyacencia a formato DOT de DoWhy
-        dot_str = _adj_matrix_to_dot(graph, variable_names)
+        # CausalGraph (convención canónica) o matriz heredada (adj[i,j] ⇒ j→i)
+        dot_str = _graph_to_dot(graph) if hasattr(graph, "is_dag") else \
+            _adj_matrix_to_dot(graph, variable_names)
         model = dowhy.CausalModel(
             data=data,
             treatment=treatment,
@@ -93,6 +94,40 @@ def identify_with_dowhy(
         "backdoor_vars": identified.get_backdoor_variables(),
         "iv_vars": identified.get_instrumental_variables() if instruments else [],
     }
+
+
+def _graph_to_dot(graph) -> str:
+    """CausalGraph (DAG en lag 0) → DOT para DoWhy; ValueError si no es DAG."""
+    if not graph.is_dag():
+        raise ValueError("DoWhy necesita un DAG; enumere la clase de equivalencia primero (R8)")
+    lines = ["digraph {"]
+    lines += [f'  "{n}";' for n in graph.nodes]
+    lines += [f'  "{e.source}" -> "{e.target}";' for e in graph.edges() if e.lag == 0]
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def estimate_ols_adjusted(
+    data: pd.DataFrame,
+    treatment: str,
+    outcome: str,
+    controls: list[str],
+) -> EstimationResult:
+    """MCO de Y sobre T (+ controles) con errores HC1. Válido con conjunto de ajuste vacío."""
+    import statsmodels.api as sm
+
+    Xd = sm.add_constant(data[[treatment] + list(controls)].astype(float))
+    fit = sm.OLS(data[outcome].astype(float), Xd).fit(cov_type="HC1")
+    ci = fit.conf_int().loc[treatment]
+    return EstimationResult(
+        estimator="OLS-ajuste",
+        estimate=float(fit.params[treatment]),
+        std_error=float(fit.bse[treatment]),
+        ci_lower=float(ci.iloc[0]),
+        ci_upper=float(ci.iloc[1]),
+        p_value=float(fit.pvalues[treatment]),
+        metadata={"controls": list(controls)},
+    )
 
 
 def _adj_matrix_to_dot(adj: NDArray, names: list[str]) -> str:
@@ -165,6 +200,9 @@ def estimate_dml(
         f"folds={n_folds}, rep={n_rep}"
     )
 
+    # IT8b-8: DoubleML parte las muestras con el estado global de np.random; sin semilla
+    # explícita el resultado dependía de lo que se consumió antes (y de PYTHONHASHSEED).
+    np.random.seed(int(cfg.get("seed", 0)))
     # Crear modelo DML
     if model_class == "PLR":
         dml_model = dml.DoubleMLPLR(
@@ -433,7 +471,7 @@ def estimate_over_compatible_dags(
     data: pd.DataFrame,
     treatment: str,
     outcome: str,
-    compatible_dags: list[NDArray],
+    compatible_dags: list,
     variable_names: list[str],
     cfg: dict[str, Any],
 ) -> dict[str, Any]:
@@ -445,6 +483,7 @@ def estimate_over_compatible_dags(
     """
     all_estimates = []
     all_adjustment_sets = []
+    errors: list[str] = []
     failed = 0
 
     for dag_idx, dag in enumerate(compatible_dags):
@@ -455,25 +494,21 @@ def estimate_over_compatible_dags(
                 graph=dag,
             )
 
-            backdoor_vars = id_result.get("backdoor_vars", [])
-            if not backdoor_vars:
-                logger.debug(f"DAG {dag_idx}: no hay adjustment set, saltando")
-                failed += 1
-                continue
+            backdoor_vars = id_result.get("backdoor_vars", []) or []
+            # El conjunto de ajuste VACÍO es válido (p. ej. T sin padres) [Aud#7]
+            # sorted: dowhy devuelve el conjunto en un orden que depende de PYTHONHASHSEED
+            controls = sorted(v for v in backdoor_vars if v in data.columns)
+            all_adjustment_sets.append(sorted(controls))
 
-            all_adjustment_sets.append(sorted(backdoor_vars))
-
-            # Estimar con DML (más rápido para muchos DAGs)
-            controls = [v for v in backdoor_vars if v in data.columns]
-            if not controls:
-                failed += 1
-                continue
-
-            result = estimate_dml(data, treatment, outcome, controls, cfg.get("dml", {}))
+            if controls:
+                result = estimate_dml(data, treatment, outcome, controls, cfg.get("dml", {}))
+            else:
+                result = estimate_ols_adjusted(data, treatment, outcome, [])
             all_estimates.append(result.estimate)
 
         except Exception as e:
-            logger.debug(f"DAG {dag_idx} falló: {e}")
+            logger.warning(f"DAG {dag_idx} falló: {type(e).__name__}: {e}")
+            errors.append(f"DAG {dag_idx}: {type(e).__name__}: {e}")
             failed += 1
 
     if not all_estimates:
@@ -481,6 +516,7 @@ def estimate_over_compatible_dags(
             "error": "Ningún DAG compatible produjo una estimación",
             "n_dags_tried": len(compatible_dags),
             "n_failed": failed,
+            "errors": errors,
         }
 
     estimates = np.array(all_estimates)
@@ -494,6 +530,8 @@ def estimate_over_compatible_dags(
         "effect_std": float(np.std(estimates)),
         "all_same_sign": bool(len(set(np.sign(estimates))) == 1),
         "unique_adjustment_sets": len(set(map(tuple, all_adjustment_sets))),
+        "adjustment_sets": sorted(set(map(tuple, all_adjustment_sets))),
+        "errors": errors,
     }
 
     if summary["all_same_sign"]:

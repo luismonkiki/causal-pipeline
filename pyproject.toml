@@ -4,44 +4,71 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "causal-pipeline"
-version = "0.1.0"
-description = "Pipeline reproducible: XAI + Causal Discovery + Causal ML para economía y series temporales"
-requires-python = ">=3.10"
+version = "0.2.0"
+description = "Pipeline reproducible: descubrimiento causal por ensamble con remuestreo, evaluación y estimación causal"
+requires-python = ">=3.10,<3.13"
 dependencies = [
-    # Data
+    # Datos y cálculo
     "pandas>=2.0",
-    "polars>=0.20",
     "numpy>=1.24",
     "scipy>=1.11",
-    "pyarrow>=14.0",
-    # ML & XAI
     "scikit-learn>=1.3",
-    "xgboost>=2.0",
-    "shap>=0.43",
     "statsmodels>=0.14",
-    # Causal Discovery
-    "causal-learn>=0.1.3",
-    "lingam>=1.8",
-    "tigramite>=5.2",
-    # Causal Inference
-    "dowhy>=0.11",
+    "numba>=0.58",
+    # Descubrimiento causal (versiones probadas)
+    "causal-learn>=0.1.4,<0.2",
+    "lingam>=1.12,<1.13",
+    "tigramite>=5.2.5,<5.3",
+    # Inferencia causal. R2 opción (a): dowhy 0.14 funciona con networkx 3.6 y pydot 4
+    "dowhy>=0.14,<0.15",
+    "networkx>=3.0,<3.7",
+    "pydot>=2.0,<5",
     "econml>=0.15",
     "doubleml>=0.7",
-    # Config & CLI
+    # Config y CLI
     "pyyaml>=6.0",
     "click>=8.1",
     "rich>=13.0",
-    # Plotting
+    # Gráficas
     "matplotlib>=3.8",
     "seaborn>=0.13",
 ]
 
 [project.optional-dependencies]
-r = []  # grf, tmle3, rdrobust se instalan via rpy2
+r = []  # grf, tmle3, rdrobust se instalan vía rpy2
 dev = ["pytest>=7.0", "ruff>=0.1"]
+bench = ["gadjid>=0.1,<0.2", "CausalDisco>=0.3,<0.4", "pgmpy>=1.0,<1.3"]
+xai = ["xgboost>=2.0", "shap>=0.43"]
+data = ["polars>=0.20", "pyarrow>=14.0"]
+icp = ["causalicp>=0.1.1,<0.2"]  # ICP completo (R41, opcional; BSD-3)
 
 [project.scripts]
 causal-pipeline = "causal_pipeline.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["causal_pipeline*"]
+
+[tool.setuptools.package-data]
+"causal_pipeline.benchmarks" = ["data/*.csv", "data/*.md", "snapshot.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: pruebas de escala (minutos)",
+    "bench: banco de validación Nivel A",
+]
+addopts = "-m 'not slow and not bench'"
+filterwarnings = ["ignore::DeprecationWarning", "ignore::FutureWarning"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+# F811: redefinición de un nombre sin uso (p. ej. dos tests con el mismo nombre; REV2-2)
+# PLW1514: open()/read_text()/write_text() sin encoding explícito (IT8b-1; en Windows
+# el valor por defecto es cp1252). Es regla preview: explicit-preview-rules evita
+# que se activen otras reglas preview.
+select = ["F811", "PLW1514"]
+preview = true
+explicit-preview-rules = true

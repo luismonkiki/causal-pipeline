@@ -24,9 +24,57 @@ def load_config(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Config no encontrado: {path}")
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     return cfg
+
+
+# Claves que el pipeline consume realmente (R26b). ``None`` = hoja; dict = sección.
+# "*" admite cualquier subclave (p. ej. nombres de algoritmos con sus opciones).
+CONFIG_SCHEMA: dict[str, Any] = {
+    "project": {"name": None, "seed": None, "n_jobs": None, "output_dir": None, "log_level": None},
+    "estimand": {"treatment": None, "outcome": None, "description": None},
+    "prior_knowledge": {"forbidden_edges": None, "required_edges": None, "tier_ordering": None,
+                        "tiers_apply_to_lagged": None},
+    "exploration": {"enabled": None, "models": None, "xai_methods": None,
+                    "shap_as_soft_prior": None, "n_top_features": None},
+    "discovery": {
+        "alpha": None, "tau_max": None, "transform": None,
+        "tabular_algorithms": None,
+        "timeseries_algorithms": {"pcmciplus": None, "varlingam": None,
+                                  "bagged_pcmciplus": {"n_bootstrap": None, "block_length": None}},
+        "ensemble": {"min_agreement": None, "bootstrap_repetitions": None},
+    },
+    "graph_uncertainty": {"enumerate_dags": None, "max_dags": None, "report_effect_range": None},
+    "estimation": {
+        "dml": {"model_class": None, "learners": None, "n_folds": None, "n_rep": None},
+        "causal_forest": {"enabled": None, "n_trees": None},
+        "tmle": {"enabled": None},
+        "triangulation": {"divergence_threshold": None},
+    },
+    "robustness": {"external_validation": {"enabled": None}},
+    "simulation": {"enabled": None,
+                   "scenarios": {"bad_controls": {"enabled": None, "control_sets": None},
+                                 "timeseries": {"nonstationarity": None}},
+                   "data": {"n": None, "p": None, "n_timepoints": None, "n_variables": None,
+                            "noise": None}},
+    "real_data": {"fred_md": {"enabled": None, "url": None, "transform_codes": None,
+                              "variables_of_interest": {"treatment": None, "outcome": None,
+                                                        "candidates": None}}},
+}
+
+
+def validate(cfg: dict[str, Any], schema: dict[str, Any] | None = None, prefix: str = "") -> list[str]:
+    """Devuelve las claves de ``cfg`` que el pipeline NO consume (vacío = sin fantasmas)."""
+    schema = CONFIG_SCHEMA if schema is None else schema
+    out: list[str] = []
+    for k, v in (cfg or {}).items():
+        path = f"{prefix}{k}"
+        if k not in schema:
+            out.append(path)
+        elif isinstance(schema[k], dict) and isinstance(v, dict):
+            out.extend(validate(v, schema[k], path + "."))
+    return out
 
 
 def set_global_seed(seed: int) -> None:
@@ -76,19 +124,20 @@ class RunMetadata:
         packages = [
             "numpy", "pandas", "scikit-learn", "xgboost", "shap",
             "dowhy", "econml", "doubleml", "causal-learn", "lingam",
-            "tigramite",
+            "tigramite", "networkx", "pydot", "gadjid", "CausalDisco", "pgmpy",
         ]
-        for pkg in packages:
+        from importlib.metadata import PackageNotFoundError, version
+
+        for pkg in packages:  # nombres de distribución, no de módulo [Aud#17]
             try:
-                mod = __import__(pkg.replace("-", "_"))
-                self.package_versions[pkg] = getattr(mod, "__version__", "?")
-            except ImportError:
+                self.package_versions[pkg] = version(pkg)
+            except PackageNotFoundError:
                 self.package_versions[pkg] = "not installed"
 
     def save(self, output_dir: Path) -> Path:
         out = output_dir / "run_metadata.json"
         out.parent.mkdir(parents=True, exist_ok=True)
-        with open(out, "w") as f:
+        with open(out, "w", encoding="utf-8") as f:
             json.dump(self.__dict__, f, indent=2, default=str)
         return out
 

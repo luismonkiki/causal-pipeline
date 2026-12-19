@@ -22,7 +22,8 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from .config import load_config, set_global_seed, setup_logging, RunMetadata, resolve_output_dir
+from .config import (load_config, set_global_seed, setup_logging, RunMetadata,
+                     resolve_output_dir, validate as validate_config)
 
 console = Console()
 
@@ -35,9 +36,7 @@ def stage_1_estimand(cfg: dict) -> dict:
     console.print(Panel(
         f"[bold]Tratamiento:[/] {est.get('treatment')}\n"
         f"[bold]Outcome:[/] {est.get('outcome')}\n"
-        f"[bold]Horizonte:[/] {est.get('horizon')} periodos\n"
-        f"[bold]Target:[/] {est.get('target')}\n"
-        f"[bold]Descripción:[/] {est.get('description', '').strip()}",
+        f"[bold]Descripción:[/] {(est.get('description') or '').strip()}",
         title="Etapa 1: Estimando",
         border_style="blue",
     ))
@@ -83,209 +82,209 @@ def stage_3_exploration(data: pd.DataFrame, cfg: dict) -> dict:
 
 
 def stage_4_discovery(data: pd.DataFrame, cfg: dict, mode: str = "tabular") -> Any:
-    """Etapa 4: Ensemble de Causal Discovery."""
+    """Etapa 4: descubrimiento por ensamble con remuestreo (``discover``)."""
     from .discovery.ensemble import run_discovery_ensemble
 
     console.print("[bold blue]Etapa 4: Causal Discovery[/]")
-    result = run_discovery_ensemble(data, cfg.get("discovery", {}), mode=mode)
-
-    console.print(
-        f"  Algoritmos ejecutados: {len(result.individual_results)}\n"
-        f"  DAGs compatibles: {len(result.compatible_dags)}"
-    )
-
-    for r in result.individual_results:
-        n_edges = int(np.sum(np.abs(r.graph) > 1e-10))
-        console.print(f"    {r.algorithm}: {n_edges} aristas ({r.graph_type})")
-
+    result = run_discovery_ensemble(data, cfg, mode=mode)
+    n_cons = int(result.edges["in_consensus"].sum())
+    console.print(f"  Algoritmos ejecutados: {', '.join(result.config['algorithms_run'])}")
+    console.print(f"  Aristas en consenso (estabilidad ≥ {result.config['min_stability']}): {n_cons}")
+    for a, g in result.per_algorithm.items():
+        console.print(f"    {a}: {len(g)} aristas (pares/rezagos)")
+    for a, msg in result.failures.items():
+        console.print(f"    [yellow]{a}: {msg}[/]")
+    for w in result.warnings:
+        console.print(f"  [yellow]⚠ {w}[/]")
     return result
 
 
+def _contemporaneous(graph):
+    from .graph import CausalGraph
+
+    return CausalGraph(graph.nodes, [e for e in graph.edges() if e.lag == 0])
+
+
 def stage_5_graph_uncertainty(discovery_result, cfg: dict) -> dict:
-    """Etapa 5: Propagación de incertidumbre del grafo."""
+    """Etapa 5: enumera la clase de equivalencia del CONSENSO (R8)."""
+    from .discovery.ensemble import max_dags_from_config
+    from .graph import enumerate_mec
+
     console.print("[bold blue]Etapa 5: Incertidumbre del grafo[/]")
-
-    n_dags = len(discovery_result.compatible_dags)
-    console.print(f"  DAGs compatibles a evaluar: {n_dags}")
-
-    if n_dags == 0:
-        console.print("  [yellow]No se enumeraron DAGs compatibles[/]")
-        return {"n_dags": 0}
-
-    return {
-        "n_dags": n_dags,
-        "compatible_dags": discovery_result.compatible_dags,
-    }
+    gu = cfg.get("graph_uncertainty", {}) or {}
+    G0 = _contemporaneous(discovery_result.consensus)
+    out: dict[str, Any] = {"n_dags": 0, "compatible_dags": [], "warnings": []}
+    if discovery_result.mode == "timeseries":
+        out["warnings"].append("Modo series: se usa solo la parte contemporánea del consenso; "
+                               "la confusión rezagada no se ajusta en la estimación.")
+    if not G0.is_cpdag_like():
+        out["warnings"].append("El consenso contiene marcas de PAG (o-o, o->, <->, x-x): "
+                               "no se enumeran DAGs (usar criterios de ajuste para PAG).")
+    elif G0.is_dag():
+        out["compatible_dags"] = [G0]
+    elif gu.get("enumerate_dags", True):
+        try:
+            out["compatible_dags"] = enumerate_mec(G0, max_dags=max_dags_from_config(cfg))
+        except Exception as e:
+            out["warnings"].append(f"Enumeración de la MEC falló: {type(e).__name__}: {e}")
+        if not out["compatible_dags"]:
+            out["warnings"].append("El consenso no es un CPDAG válido: ningún DAG compatible.")
+    out["n_dags"] = len(out["compatible_dags"])
+    console.print(f"  DAGs compatibles con el consenso: {out['n_dags']}")
+    for w in out["warnings"]:
+        console.print(f"  [yellow]⚠ {w}[/]")
+    return out
 
 
 def stage_6_7_estimation(
     data: pd.DataFrame,
-    discovery_result,
+    compatible_dags: list,
     cfg: dict,
 ) -> dict:
-    """Etapa 6-7: Identificación + Estimación + Triangulación."""
-    from .estimation.causal_estimators import (
-        identify_with_dowhy,
-        estimate_dml,
-        estimate_causal_forest,
-        estimate_tmle_r,
-        triangulate,
-        estimate_over_compatible_dags,
-    )
+    """Etapa 6-7: identificación (DoWhy) + estimación + triangulación.
+
+    Si la identificación falla NO se usan todas las variables como controles:
+    se aborta la estimación con un aviso explícito [Aud#4].
+    """
+    from .estimation import causal_estimators as ce
 
     estimand = cfg.get("estimand", {})
     treatment = estimand.get("treatment", "T")
     outcome = estimand.get("outcome", "Y")
-    est_cfg = cfg.get("estimation", {})
+    est_cfg = cfg.get("estimation", {}) or {}
     all_results = []
+    warns: list[str] = []
+    out: dict[str, Any] = {"estimates": [], "warnings": warns, "has_identification": False,
+                           "adjustment_set": None, "graph_effect_range": None}
 
     console.print("[bold blue]Etapa 6-7: Identificación + Estimación[/]")
+    if not compatible_dags:
+        warns.append("Sin DAG compatible: no se identifica ni se estima.")
+        console.print(f"  [yellow]{warns[-1]}[/]")
+        return out
 
-    # Identificar con DoWhy usando el grafo de mayor consenso
-    id_result = None
-    controls = [c for c in data.columns if c not in [treatment, outcome]]
-
-    if discovery_result and discovery_result.individual_results:
-        best_graph = discovery_result.individual_results[0].graph
+    controls = None
+    for k, dag in enumerate(compatible_dags):
         try:
-            id_result = identify_with_dowhy(
-                data, treatment, outcome,
-                graph=best_graph,
-            )
-            backdoor = id_result.get("backdoor_vars", [])
-            if backdoor:
-                controls = [v for v in backdoor if v in data.columns]
-                console.print(f"  Adjustment set (DoWhy): {controls}")
+            id_result = ce.identify_with_dowhy(data, treatment, outcome, graph=dag)
+            controls = [v for v in (id_result.get("backdoor_vars") or []) if v in data.columns]
+            break
         except Exception as e:
-            console.print(f"  [yellow]DoWhy identificación falló: {e}[/]")
+            warns.append(f"Identificación DoWhy falló en el DAG {k}: {type(e).__name__}: {e}")
+    if controls is None:
+        warns.append("Identificación fallida en todos los DAGs: la estimación se ABORTA "
+                     "(no se usan todas las variables como controles).")
+        for w in warns:
+            console.print(f"  [yellow]⚠ {w}[/]")
+        return out
+    out["has_identification"] = True
+    out["adjustment_set"] = controls
+    console.print(f"  Conjunto de ajuste (DoWhy, DAG 0): {controls or '∅ (vacío, válido)'}")
 
-    # DML
-    if est_cfg.get("dml"):
-        try:
-            dml_result = estimate_dml(data, treatment, outcome, controls, est_cfg["dml"])
-            all_results.append(dml_result)
-            console.print(
-                f"  DML: θ̂={dml_result.estimate:.4f} "
-                f"[{dml_result.ci_lower:.4f}, {dml_result.ci_upper:.4f}]"
-            )
-        except Exception as e:
-            console.print(f"  [red]DML falló: {e}[/]")
+    if controls:
+        if est_cfg.get("dml"):
+            try:
+                r = ce.estimate_dml(data, treatment, outcome, controls, est_cfg["dml"])
+                all_results.append(r)
+                console.print(f"  DML: θ̂={r.estimate:.4f} [{r.ci_lower:.4f}, {r.ci_upper:.4f}]")
+            except Exception as e:
+                warns.append(f"DML falló: {type(e).__name__}: {e}")
+        if (est_cfg.get("causal_forest") or {}).get("enabled", False):
+            try:
+                r = ce.estimate_causal_forest(data, treatment, outcome, controls, est_cfg["causal_forest"])
+                all_results.append(r)
+                console.print(f"  Causal Forest: ATE={r.estimate:.4f}")
+            except Exception as e:
+                warns.append(f"Causal Forest falló: {type(e).__name__}: {e}")
+        if (est_cfg.get("tmle") or {}).get("enabled", False):
+            r = ce.estimate_tmle_r(data, treatment, outcome, controls, est_cfg.get("tmle", {}))
+            if not np.isnan(r.estimate):
+                all_results.append(r)
+            else:
+                warns.append("TMLE: R/rpy2 no disponible; omitido")
+    r = ce.estimate_ols_adjusted(data, treatment, outcome, controls)
+    all_results.append(r)
+    console.print(f"  MCO ajustado: θ̂={r.estimate:.4f} [{r.ci_lower:.4f}, {r.ci_upper:.4f}]")
 
-    # Causal Forest
-    if est_cfg.get("causal_forest", {}).get("enabled", False):
-        try:
-            cf_result = estimate_causal_forest(
-                data, treatment, outcome, controls, est_cfg["causal_forest"]
-            )
-            all_results.append(cf_result)
-            console.print(
-                f"  Causal Forest: ATE={cf_result.estimate:.4f} "
-                f"[{cf_result.ci_lower:.4f}, {cf_result.ci_upper:.4f}]"
-            )
-        except Exception as e:
-            console.print(f"  [red]Causal Forest falló: {e}[/]")
-
-    # TMLE
-    if est_cfg.get("tmle", {}).get("enabled", False):
-        tmle_result = estimate_tmle_r(data, treatment, outcome, controls, est_cfg.get("tmle", {}))
-        if not np.isnan(tmle_result.estimate):
-            all_results.append(tmle_result)
-            console.print(f"  TMLE: θ̂={tmle_result.estimate:.4f}")
-        else:
-            console.print("  [yellow]TMLE: R/rpy2 no disponible[/]")
-
-    # Triangulación
-    tri_cfg = est_cfg.get("triangulation", {})
-    tri_result = triangulate(all_results, tri_cfg.get("divergence_threshold", 0.5))
-    for diag in tri_result.diagnostics:
-        color = "green" if tri_result.agreement else "red"
-        console.print(f"  [{color}]{diag}[/]")
-
-    # Estimación sobre DAGs compatibles
-    graph_effect_range = None
-    if discovery_result and discovery_result.compatible_dags:
-        try:
-            graph_effect_range = estimate_over_compatible_dags(
-                data, treatment, outcome,
-                discovery_result.compatible_dags,
-                discovery_result.variable_names,
-                est_cfg,
-            )
-            console.print(f"  Rango sobre DAGs: {graph_effect_range.get('conclusion', '')}")
-        except Exception as e:
-            console.print(f"  [yellow]Estimación sobre DAGs falló: {e}[/]")
-
-    return {
-        "estimates": [
-            {"estimator": r.estimator, "estimate": r.estimate,
-             "ci": [r.ci_lower, r.ci_upper]}
-            for r in all_results
-        ],
-        "triangulation": {
-            "agreement": tri_result.agreement,
-            "max_divergence": tri_result.max_divergence,
-            "diagnostics": tri_result.diagnostics,
-        },
-        "graph_effect_range": graph_effect_range,
-    }
+    tri = ce.triangulate(all_results, (est_cfg.get("triangulation") or {}).get("divergence_threshold", 0.5))
+    for d in tri.diagnostics:
+        console.print(f"  {d}")
+    if (cfg.get("graph_uncertainty") or {}).get("report_effect_range", True) and len(compatible_dags) > 1:
+        rng_ = ce.estimate_over_compatible_dags(data, treatment, outcome, compatible_dags,
+                                                list(data.columns), est_cfg)
+        out["graph_effect_range"] = rng_
+        console.print(f"  Rango sobre DAGs: {rng_.get('conclusion', rng_.get('error', ''))}")
+    for w in warns:
+        console.print(f"  [yellow]⚠ {w}[/]")
+    out["estimates"] = [{"estimator": x.estimator, "estimate": x.estimate,
+                         "ci": [x.ci_lower, x.ci_upper]} for x in all_results]
+    out["triangulation"] = {"agreement": tri.agreement, "max_divergence": tri.max_divergence,
+                            "diagnostics": tri.diagnostics}
+    return out
 
 
 def stage_8_robustness(
     data: pd.DataFrame,
     estimation_results: dict,
     cfg: dict,
+    has_discovery: bool = True,
 ) -> dict:
-    """Etapa 8: Refutación y robustez."""
-    from .robustness.refutation import (
-        assess_evidence_level,
-        compute_e_value,
-    )
+    """Etapa 8: E-value y nivel de evidencia con flags reales [Aud#11]."""
+    from .robustness.refutation import assess_evidence_level, compute_e_value
 
     console.print("[bold blue]Etapa 8: Refutación y robustez[/]")
-
-    rob_cfg = cfg.get("robustness", {})
+    rob_cfg = cfg.get("robustness", {}) or {}
     estimates = estimation_results.get("estimates", [])
-
-    if not estimates:
-        console.print("  [yellow]No hay estimaciones para refutar[/]")
-        return {}
-
-    # E-value
-    best = estimates[0]
-    if best.get("ci") and best["ci"][0] is not None:
-        e_val = compute_e_value(best["estimate"], best["ci"][0])
-        console.print(f"  E-value (punto): {e_val['e_value_point']:.2f}")
-        console.print(f"  E-value (IC): {e_val['e_value_ci']:.2f}")
-        console.print(f"  {e_val['interpretation']}")
-
-    # Evaluar nivel de evidencia
-    tri = estimation_results.get("triangulation", {})
+    out: dict[str, Any] = {}
+    if estimates and estimates[0].get("ci") and estimates[0]["ci"][0] is not None:
+        out["e_value"] = compute_e_value(estimates[0]["estimate"], estimates[0]["ci"][0])
+    refutations = estimation_results.get("refutations", [])
     level, msg = assess_evidence_level(
-        has_discovery=True,
-        has_identification=True,
-        has_estimation=True,
-        refutations_passed=0,
-        total_refutations=0,
-        triangulation_agrees=tri.get("agreement", False),
-        external_validation=rob_cfg.get("external_validation", {}).get("enabled", False),
+        has_discovery=has_discovery,
+        has_identification=bool(estimation_results.get("has_identification")),
+        has_estimation=bool(estimates),
+        refutations_passed=sum(1 for r in refutations if r.get("passed")),
+        total_refutations=len(refutations),
+        triangulation_agrees=bool((estimation_results.get("triangulation") or {}).get("agreement")),
+        external_validation=bool((rob_cfg.get("external_validation") or {}).get("enabled", False)),
     )
-
-    color_map = {1: "red", 2: "yellow", 3: "blue", 4: "green"}
-    console.print(Panel(
-        msg,
-        title=f"Nivel de evidencia: {level.name}",
-        border_style=color_map.get(int(level), "white"),
-    ))
-
-    return {"evidence_level": level.name, "assessment": msg}
+    console.print(Panel(msg, title=f"Nivel de evidencia: {level.label}"))
+    out.update({"evidence_level": level.label, "assessment": msg})
+    return out
 
 
 # ─── CLI ──────────────────────────────────────────────────
+
+def _utf8_streams() -> None:
+    """IT8b-2: en Windows, con la salida redirigida, stdout/stderr usan cp1252 y los acentos del
+    texto en español rompen la línea de comandos (p. ej. ``--help``). Se fuerzan a UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if enc != "utf8" and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):  # flujo ya cerrado o no reconfigurable: se deja igual
+                pass
+
+
+_utf8_streams()
+
 
 @click.group()
 def main():
     """Pipeline de Causalidad Defendible."""
     pass
+
+
+def _check_estimand(cfg: dict, data: pd.DataFrame) -> str | None:
+    """Mensaje de error si el estimando no está en los datos (R26a)."""
+    est = cfg.get("estimand", {}) or {}
+    cols = list(map(str, data.columns))
+    for key in ("treatment", "outcome"):
+        v = est.get(key)
+        if v is None or str(v) not in cols:
+            return f"estimand.{key} '{v}' no está en las columnas: {cols}"
+    return None
 
 
 @main.command()
@@ -295,59 +294,170 @@ def main():
 def run(config_path: str, stage: str | None, mode: str):
     """Ejecuta el pipeline completo o una etapa específica."""
     cfg = load_config(config_path)
+    unknown = validate_config(cfg)
+    if unknown:
+        console.print(f"[yellow]Claves de configuración sin efecto (ignoradas): {unknown}[/]")
     seed = cfg.get("project", {}).get("seed", 42)
     set_global_seed(seed)
-    logger = setup_logging(cfg.get("project", {}).get("log_level", "INFO"))
+    setup_logging(cfg.get("project", {}).get("log_level", "INFO"))
 
-    # Metadata de la ejecución
+    console.print("[bold]Cargando datos...[/]")
+    data = _load_data(cfg, mode)
+    if data.empty:
+        click.echo("No hay datos disponibles", err=True)
+        sys.exit(2)
+    err = _check_estimand(cfg, data)
+    if err:
+        click.echo(err, err=True)
+        sys.exit(2)
+
     meta = RunMetadata(config_path=config_path, seed=seed)
     meta.compute_config_hash(cfg)
     meta.capture_versions()
     output_dir = resolve_output_dir(cfg)
     meta.save(output_dir)
+    console.print(Panel(f"Config: {config_path}\nHash: {meta.config_hash}\nOutput: {output_dir}\n"
+                        f"Seed: {seed}\nDatos: {data.shape[0]} obs × {data.shape[1]} variables",
+                        title="Pipeline Causal", border_style="bold blue"))
 
-    console.print(Panel(
-        f"Config: {config_path}\n"
-        f"Hash: {meta.config_hash}\n"
-        f"Output: {output_dir}\n"
-        f"Seed: {seed}",
-        title="Pipeline Causal ML",
-        border_style="bold blue",
-    ))
-
-    # Cargar datos
-    console.print("[bold]Cargando datos...[/]")
-    data = _load_data(cfg, mode)
-
-    if data.empty:
-        console.print("[red]No hay datos disponibles[/]")
-        return
-
-    console.print(f"Datos: {data.shape[0]} obs × {data.shape[1]} variables\n")
-
-    # Ejecutar etapas
-    if stage is None or stage == "estimand":
-        estimand = stage_1_estimand(cfg)
-    if stage is None or stage == "prior":
-        prior = stage_2_prior_knowledge(cfg)
-
+    results: dict[str, Any] = {}
+    if stage in (None, "estimand"):
+        stage_1_estimand(cfg)
+    if stage in (None, "prior"):
+        stage_2_prior_knowledge(cfg)
+    if stage in (None, "exploration") and (cfg.get("exploration") or {}).get("enabled", True):
+        try:
+            results["exploration"] = stage_3_exploration(data, cfg)
+        except Exception as e:
+            console.print(f"[yellow]XAI exploratorio falló: {type(e).__name__}: {e}[/]")
+            results["exploration_error"] = f"{type(e).__name__}: {e}"
     discovery_result = None
-    if stage is None or stage == "exploration":
-        xai_summary = stage_3_exploration(data, cfg)
-    if stage is None or stage == "discovery":
+    if stage in (None, "discovery", "graph_uncertainty", "estimation", "robustness"):
         discovery_result = stage_4_discovery(data, cfg, mode)
-    if stage is None or stage == "graph_uncertainty":
-        if discovery_result:
-            graph_info = stage_5_graph_uncertainty(discovery_result, cfg)
-    if stage is None or stage == "estimation":
-        est_results = stage_6_7_estimation(data, discovery_result, cfg)
-    if stage is None or stage == "robustness":
-        if "est_results" in dir():
-            rob_results = stage_8_robustness(data, est_results, cfg)
+        discovery_result.to_csv(output_dir / "edges.csv")
+        discovery_result.to_json(output_dir / "result.json")
+    if discovery_result is not None and stage in (None, "graph_uncertainty", "estimation", "robustness"):
+        gu = stage_5_graph_uncertainty(discovery_result, cfg)
+        results["graph_uncertainty"] = {"n_dags": gu["n_dags"], "warnings": gu["warnings"]}
+        if stage in (None, "estimation", "robustness"):
+            est = stage_6_7_estimation(data, gu["compatible_dags"], cfg)
+            results["estimation"] = est
+            if stage in (None, "robustness"):
+                results["robustness"] = stage_8_robustness(data, est, cfg)
 
-    # Guardar resultados
-    results_path = output_dir / "results.json"
+    with open(output_dir / "results.json", "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2, default=str, ensure_ascii=False)
     console.print(f"\n[bold green]Resultados guardados en: {output_dir}[/]")
+
+
+@main.command("discover")
+@click.argument("data_path", type=click.Path(exists=True))
+@click.option("--mode", type=click.Choice(["auto", "tabular", "timeseries"]), default="auto")
+@click.option("--out", "out_dir", type=click.Path(), required=True, help="Directorio de salida")
+@click.option("--config", "config_path", type=click.Path(exists=True), default=None,
+              help="YAML opcional (prior_knowledge, discovery.*)")
+@click.option("--algorithms", type=str, default=None, help="Lista separada por comas")
+@click.option("--n-bootstrap", type=int, default=None)
+@click.option("--alpha", type=float, default=None)
+@click.option("--tau-max", type=int, default=None)
+@click.option("--transform", type=click.Choice(["none", "diff", "auto"]), default=None)
+@click.option("--date-col", type=str, default=None, help="Columna de fechas → índice temporal")
+@click.option("--seed", type=int, default=None)
+def discover_cmd(data_path, mode, out_dir, config_path, algorithms, n_bootstrap, alpha, tau_max,
+                 transform, date_col, seed):
+    """Descubre el grafo de DATA.csv y escribe edges.csv y result.json en --out."""
+    from . import api
+    from .discovery.ensemble import discover_kwargs_from_config
+
+    df = pd.read_csv(data_path)
+    if date_col:
+        df = df.set_index(pd.to_datetime(df.pop(date_col)))
+    eff_mode = mode if mode != "auto" else (
+        "timeseries" if isinstance(df.index, (pd.DatetimeIndex, pd.PeriodIndex)) else "tabular")
+    cfg = load_config(config_path) if config_path else {}
+    kw = discover_kwargs_from_config(cfg, eff_mode)
+    for k, v in {"algorithms": algorithms.split(",") if algorithms else None,
+                 "n_bootstrap": n_bootstrap, "alpha": alpha, "tau_max": tau_max,
+                 "transform": transform, "seed": seed}.items():
+        if v is not None:
+            kw[k] = v
+    try:
+        res = api.discover(df, **kw)
+    except (ValueError, api.DiscoveryError) as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(2)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    res.to_csv(out / "edges.csv")
+    res.to_json(out / "result.json")
+    click.echo(f"{int(res.edges['in_consensus'].sum())} aristas en consenso; "
+               f"escrito {out / 'edges.csv'} y {out / 'result.json'}")
+    for w in res.warnings:
+        click.echo(f"aviso: {w}")
+    for a, m in res.failures.items():
+        click.echo(f"{a}: {m}")
+
+
+@main.command("hypotheses")
+@click.argument("data_path", type=click.Path(exists=True))
+@click.option("--mode", type=click.Choice(["auto", "tabular", "timeseries"]), default="auto")
+@click.option("--env", "env_col", type=str, default=None, help="Columna categórica de entornos")
+@click.option("--confirm-frac", type=float, default=0.5)
+@click.option("--confirm-method", type=click.Choice(["parcorr", "dml"]), default="parcorr")
+@click.option("--out", "out_dir", type=click.Path(), required=True)
+@click.option("--config", "config_path", type=click.Path(exists=True), default=None)
+@click.option("--n-bootstrap", type=int, default=None)
+@click.option("--n-placebo", type=int, default=99)
+@click.option("--date-col", type=str, default=None)
+@click.option("--seed", type=int, default=0)
+def hypotheses_cmd(data_path, mode, env_col, confirm_frac, confirm_method, out_dir, config_path,
+                   n_bootstrap, n_placebo, date_col, seed):
+    """Hipótesis con ejes A/B/C y clase 1–5.
+
+    Escribe hypotheses.csv (todas), hypotheses_causales.csv (clases 1 y 3), factores_comunes.csv
+    (una fila por factor), asociaciones.csv (clase 4), plan.json (qué medir después),
+    self_loops.csv y result.json (con el mapa de identificabilidad)."""
+    from .discovery.ensemble import discover_kwargs_from_config
+    from .hypotheses import generate_hypotheses
+
+    df = pd.read_csv(data_path)
+    if date_col:
+        df = df.set_index(pd.to_datetime(df.pop(date_col)))
+    eff_mode = mode if mode != "auto" else (
+        "timeseries" if isinstance(df.index, (pd.DatetimeIndex, pd.PeriodIndex)) else "tabular")
+    kw = discover_kwargs_from_config(load_config(config_path) if config_path else {}, eff_mode)
+    kw.pop("mode", None)
+    kw.pop("seed", None)
+    if n_bootstrap is not None:
+        kw["n_bootstrap"] = n_bootstrap
+    try:
+        res = generate_hypotheses(df, mode=eff_mode, environments=env_col or "auto",
+                                  confirm_frac=confirm_frac, confirm_method=confirm_method,
+                                  n_placebo=n_placebo, seed=seed, **kw)
+    except (ValueError, KeyError) as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(2)
+    res.write_outputs(Path(out_dir))
+    click.echo(res.summary())
+    for w in res.warnings:
+        click.echo(f"aviso: {w}")
+
+
+@main.command()
+@click.option("--level", type=click.Choice(["A", "B", "H", "H2", "all"]), default="A")
+@click.option("--out", "out_dir", type=click.Path(), required=True)
+@click.option("--seeds", type=int, default=None, help="Número de semillas (por defecto, el del caso)")
+@click.option("--cases", type=str, default=None, help="Casos separados por coma (p. ej. A1,A13)")
+@click.option("--strict", is_flag=True, help="Código ≠ 0 si algún caso P0 queda en FAIL o ERROR")
+@click.option("--save-snapshot", is_flag=True, help="Guarda métricas principales como snapshot")
+def bench(level, out_dir, seeds, cases, strict, save_snapshot):
+    """Banco de validación (A sintético, B datasets embebidos, H escalera deprecada, H2 clases)."""
+    from .benchmarks.report import run_bench
+
+    code = run_bench(level=level, out_dir=Path(out_dir), seeds=seeds,
+                     cases=cases.split(",") if cases else None, strict=strict,
+                     save_snapshot=save_snapshot)
+    sys.exit(code)
 
 
 @main.command()
@@ -424,9 +534,8 @@ def simulate(config_path: str, scenario: str | None):
 
 
 def _load_data(cfg: dict, mode: str) -> pd.DataFrame:
-    """Carga datos según la configuración."""
-    # Intentar datos reales primero
-    fred_cfg = cfg.get("real_data", {}).get("fred_md", {})
+    """Carga datos según la configuración (FRED-MD o datos simulados)."""
+    fred_cfg = cfg.get("real_data", {}).get("fred_md", {}) or {}
     if fred_cfg.get("enabled", False):
         try:
             from .data.fred_md import prepare_fred_md
@@ -434,16 +543,16 @@ def _load_data(cfg: dict, mode: str) -> pd.DataFrame:
         except Exception as e:
             console.print(f"[yellow]FRED-MD no disponible: {e}[/]")
 
-    # Fallback: generar datos simulados
     console.print("[yellow]Usando datos simulados[/]")
     from .simulation.dgp import generate_static_dgp, generate_timeseries_dgp
 
+    sd = (cfg.get("simulation") or {}).get("data") or {}
+    seed = (cfg.get("project") or {}).get("seed", 42)
     if mode == "timeseries":
-        dgp = generate_timeseries_dgp(n_timepoints=500, n_variables=5)
-        return dgp.data
-    else:
-        dgp = generate_static_dgp(n=1000, p=10)
-        return dgp.data
+        return generate_timeseries_dgp(n_timepoints=sd.get("n_timepoints", 500),
+                                       n_variables=sd.get("n_variables", 5), seed=seed).data
+    return generate_static_dgp(n=sd.get("n", 1000), p=sd.get("p", 10),
+                               noise=sd.get("noise", "gaussian"), seed=seed).data
 
 
 if __name__ == "__main__":

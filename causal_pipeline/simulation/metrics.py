@@ -10,84 +10,45 @@ import numpy as np
 from numpy.typing import NDArray
 
 
-# ─── Métricas del grafo ──────────────────────────────────
+# ─── Métricas del grafo (redirigidas a evaluation.metrics, R21) ──────
+# Las matrices de entrada usan la convención heredada del DGP (fila = hijo).
+# Se convierten a CausalGraph en el borde y se evalúan con ``evaluate``.
+
+def _graphs(true_dag: NDArray, est_dag: NDArray):
+    from ..graph import CausalGraph
+
+    true_dag, est_dag = np.asarray(true_dag), np.asarray(est_dag)
+    if true_dag.shape != est_dag.shape:
+        raise ValueError(f"Formas distintas: {true_dag.shape} vs {est_dag.shape}")
+    names = [f"X{i}" for i in range(true_dag.shape[0])]
+    return (CausalGraph.from_amat(est_dag, names, convention="row_is_child"),
+            CausalGraph.from_amat(true_dag, names, convention="row_is_child"))
+
 
 def structural_hamming_distance(true_dag: NDArray, est_dag: NDArray) -> int:
-    """Structural Hamming Distance entre dos DAGs."""
-    true_bin = (true_dag != 0).astype(int)
-    est_bin = (est_dag != 0).astype(int)
+    """SHD (espacio DAG). Redirige a ``evaluation.metrics.evaluate``."""
+    from ..evaluation.metrics import evaluate
 
-    # SHD = aristas faltantes + aristas sobrantes + orientaciones incorrectas
-    shd = 0
-    p = true_bin.shape[0]
-    for i in range(p):
-        for j in range(i + 1, p):
-            true_ij = true_bin[i, j] + true_bin[j, i]
-            est_ij = est_bin[i, j] + est_bin[j, i]
-
-            if true_ij == 0 and est_ij > 0:
-                shd += 1  # arista sobrante
-            elif true_ij > 0 and est_ij == 0:
-                shd += 1  # arista faltante
-            elif true_ij > 0 and est_ij > 0:
-                # Ambos tienen arista: verificar orientación
-                if (true_bin[i, j] != est_bin[i, j] or
-                        true_bin[j, i] != est_bin[j, i]):
-                    shd += 1  # orientación incorrecta
-    return shd
+    est, truth = _graphs(true_dag, est_dag)
+    return int(evaluate(est, truth, compare_to="dag")["shd"])
 
 
 def skeleton_f1(true_dag: NDArray, est_dag: NDArray) -> dict[str, float]:
-    """Precision, recall y F1 del skeleton (ignorando orientación)."""
-    true_skel = ((true_dag != 0) | (true_dag.T != 0)).astype(int)
-    est_skel = ((est_dag != 0) | (est_dag.T != 0)).astype(int)
+    """Precisión, recall y F1 del esqueleto. Redirige a ``evaluate``."""
+    from ..evaluation.metrics import evaluate
 
-    # Solo upper triangle para no contar doble
-    p = true_skel.shape[0]
-    true_edges = set()
-    est_edges = set()
-    for i in range(p):
-        for j in range(i + 1, p):
-            if true_skel[i, j]:
-                true_edges.add((i, j))
-            if est_skel[i, j]:
-                est_edges.add((i, j))
-
-    tp = len(true_edges & est_edges)
-    fp = len(est_edges - true_edges)
-    fn = len(true_edges - est_edges)
-
-    precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
-    recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
-
-    return {"precision": precision, "recall": recall, "f1": f1}
+    est, truth = _graphs(true_dag, est_dag)
+    m = evaluate(est, truth, compare_to="dag")
+    return {"precision": m["skeleton_precision"], "recall": m["skeleton_recall"], "f1": m["skeleton_f1"]}
 
 
 def orientation_f1(true_dag: NDArray, est_dag: NDArray) -> dict[str, float]:
-    """Precision, recall y F1 de las orientaciones (aristas dirigidas)."""
-    true_bin = (true_dag != 0).astype(int)
-    est_bin = (est_dag != 0).astype(int)
+    """Precisión, recall y F1 de orientación (solo pares verdaderamente adyacentes)."""
+    from ..evaluation.metrics import evaluate
 
-    true_directed = set()
-    est_directed = set()
-    p = true_bin.shape[0]
-    for i in range(p):
-        for j in range(p):
-            if true_bin[i, j]:
-                true_directed.add((i, j))
-            if est_bin[i, j]:
-                est_directed.add((i, j))
-
-    tp = len(true_directed & est_directed)
-    fp = len(est_directed - true_directed)
-    fn = len(true_directed - est_directed)
-
-    precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
-    recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
-
-    return {"precision": precision, "recall": recall, "f1": f1}
+    est, truth = _graphs(true_dag, est_dag)
+    m = evaluate(est, truth, compare_to="dag")
+    return {"precision": m["orient_precision"], "recall": m["orient_recall"], "f1": m["orient_f1"]}
 
 
 # ─── Métricas de estimación causal ───────────────────────
