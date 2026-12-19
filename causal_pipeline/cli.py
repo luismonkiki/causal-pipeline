@@ -443,6 +443,31 @@ def hypotheses_cmd(data_path, mode, env_col, confirm_frac, confirm_method, out_d
         click.echo(f"aviso: {w}")
 
 
+@main.command("analizar")
+@click.argument("data_path", type=click.Path(exists=True))
+@click.option("--out", "out_dir", type=click.Path(), default=None,
+              help="Carpeta de salida (por defecto <archivo>_resultados)")
+@click.option("--hoja", type=str, default=None, help="Hoja de Excel (por defecto la primera)")
+@click.option("--tiempo", "col_tiempo", type=str, default=None,
+              help="Columna de tiempo (por defecto se detecta sola)")
+@click.option("--entornos", type=str, default=None, help="Columna categórica de entornos")
+@click.option("--seed", type=int, default=0)
+def analizar_cmd(data_path, out_dir, hoja, col_tiempo, entornos, seed):
+    """Analiza un archivo (CSV o Excel) con solo su ruta: variables en la primera fila y, si son
+    series, una columna de años o fechas. Escribe reporte.md y las tablas de hipótesis."""
+    from .simple import analizar
+    try:
+        res = analizar(data_path, out=out_dir, hoja=hoja, col_tiempo=col_tiempo,
+                       entornos=entornos, seed=seed)
+    except (ValueError, KeyError) as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(2)
+    from pathlib import Path as _P
+    out = _P(out_dir) if out_dir else _P(data_path).with_name(_P(data_path).stem + "_resultados")
+    click.echo((out / "reporte.md").read_text(encoding="utf-8"))
+    click.echo(f"Resultados en: {out}")
+
+
 @main.command()
 @click.option("--level", type=click.Choice(["A", "B", "H", "H2", "all"]), default="A")
 @click.option("--out", "out_dir", type=click.Path(), required=True)

@@ -338,8 +338,11 @@ def discover(
         for c, err in st["errors"].items():
             warns.append(f"ADF no computable para {c}: {err}")
         for c in st["unit_root"]:
-            warns.append(f"Posible raíz unitaria en {c} (ADF p={st['adf_pvalues'][c]:.3f}); "
-                         "considere transform='diff'")
+            # IT11-8: el aviso dice lo que se hizo (con transform='diff' o 'auto' la serie se
+            # diferencia aquí mismo); solo con 'none' sugiere diferenciar.
+            what = ("se diferenció (transform='" + transform + "')" if transform in ("diff", "auto")
+                    else "considere transform='diff'")
+            warns.append(f"Posible raíz unitaria en {c} (ADF p={st['adf_pvalues'][c]:.3f}); {what}")
         if transform == "diff":
             df = df.diff().dropna()
         elif transform == "auto" and st["unit_root"]:

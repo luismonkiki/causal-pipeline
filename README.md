@@ -72,6 +72,26 @@ pip install -e ".[xai,data]"
 
 ## Uso rápido
 
+### Con solo la ruta del archivo (IT11-8)
+
+El archivo (CSV o Excel) trae las variables en la primera fila. Si son series, una columna trae los años o las fechas; se detecta sola, por nombre (año, year, fecha, date, periodo…) o por contenido.
+
+```
+causal-pipeline analizar datos.xlsx
+```
+
+```python
+import causal_pipeline as cp
+res = cp.analizar("datos.xlsx")      # o .csv
+```
+
+- **Salida:** la carpeta `datos_resultados/` con `reporte.md` (en español: hipótesis por clase, supuestos, avisos y la fuerza mínima de relación que ese tamaño de muestra puede detectar) y las tablas completas (`hypotheses.csv`, etc.).
+- **Detección automática:**
+  - con columna de tiempo, el modo es series, con las opciones recomendadas del banco (`transform="auto"`, `fdr=True` y desestacionalización si los datos son mensuales, trimestrales o semanales);
+  - sin columna de tiempo, el modo es tabular.
+- **Limpieza:** las columnas de texto, las constantes y las filas incompletas se descartan, con aviso.
+- **Opciones:** `--hoja`, `--tiempo <columna>` (si la detección falla) y `--entornos <columna>` (grupos declarados por el usuario).
+
 ### Descubrimiento desde Python
 
 ```python
