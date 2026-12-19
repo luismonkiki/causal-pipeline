@@ -501,3 +501,55 @@ def hetero_common(seed):
 
 def nonlin_common(seed):
     return _common_driver_frame(seed, "nolin")
+
+
+def env_tabular(seed, n=1500, p=10, n_latent=2, n_shift=3, p_latent_shift=0.5, edges_per_node=1.0):
+    """IT11-6 (caso HE1): SCM lineal gaussiano ER con latentes y 3 entornos del usuario.
+
+    En los entornos 1 y 2 se desplaza la media de ``n_shift`` nodos observados al azar
+    (±U(1, 2)) y, con probabilidad ``p_latent_shift``, la de un latente (modo de falla
+    declarado). Gaussiano a propósito: LiNGAM no ayuda a orientar.
+
+    Devuelve (df, W, pares_latentes, entornos (Series), nodos observados desplazados).
+    """
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(p)
+    W = np.zeros((p, p))
+    prob = min(1.0, 2 * edges_per_node / max(p - 1, 1))
+    for a in range(p):
+        for b in range(a + 1, p):
+            if rng.random() < prob:
+                W[order[a], order[b]] = rng.uniform(0.5, 1.5) * rng.choice([-1, 1])
+    lat_children = []
+    for _ in range(n_latent):
+        ch = rng.choice(p, size=rng.integers(2, 4), replace=False)
+        lat_children.append([(c, rng.uniform(0.7, 1.5) * rng.choice([-1, 1])) for c in ch])
+    env = rng.integers(0, 3, n)
+    shift_obs = np.zeros((3, p))
+    shift_lat = np.zeros((3, n_latent))
+    shifted = set()
+    for e in (1, 2):
+        for j in rng.choice(p, size=n_shift, replace=False):
+            shift_obs[e, j] = rng.uniform(1.0, 2.0) * rng.choice([-1, 1])
+            shifted.add(int(j))
+        if n_latent and rng.random() < p_latent_shift:
+            shift_lat[e, rng.integers(n_latent)] = rng.uniform(1.0, 2.0) * rng.choice([-1, 1])
+    L = rng.standard_normal((n, n_latent)) + shift_lat[env]
+    X = np.zeros((n, p))
+    for j in order:
+        x = rng.standard_normal(n) + shift_obs[env, j]
+        for i in np.nonzero(W[:, j])[0]:
+            x = x + W[i, j] * X[:, i]
+        for li, chl in enumerate(lat_children):
+            for c, w in chl:
+                if c == j:
+                    x = x + w * L[:, li]
+        X[:, j] = x
+    lat_pairs = set()
+    for chl in lat_children:
+        cs = [c for c, _ in chl]
+        for a in range(len(cs)):
+            for b in range(a + 1, len(cs)):
+                lat_pairs.add(frozenset((cs[a], cs[b])))
+    df = pd.DataFrame(X, columns=[f"X{i}" for i in range(p)])
+    return df, W, lat_pairs, pd.Series(env.astype(str), name="entorno"), shifted

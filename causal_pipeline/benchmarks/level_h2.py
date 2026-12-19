@@ -74,6 +74,9 @@ def _job(spec):
         df = hgen.hetero_common(level_h.sd(s))[0]
     elif kind == "HH2":
         df = hgen.nonlin_common(level_h.sd(s))[0]
+    elif kind == "HE1":
+        df, _, _, env, _ = hgen.env_tabular(level_h.sd(s))
+        kw["environments"] = env
     elif kind == "HN2":
         df = hgen.gen_tabular(1000, 30, "gauss", 0.0, 0.15, 30_000 + level_h.sd(s))[0]
     elif kind == "HR1":
@@ -157,7 +160,8 @@ def _specs_HH(kind):
 HN2_PAIR_KINDS = ("causa", "confusor", "causa_confusor")
 SPEC_BUILDERS: dict[str, Callable] = {"HF1": _specs_HF1, "HF2": _specs_HF2, "HF3": _specs_HF3,
                                       "HN2": _specs_HN2, "HR1": _specs_HR1,
-                                      "HH1": _specs_HH("HH1"), "HH2": _specs_HH("HH2")}
+                                      "HH1": _specs_HH("HH1"), "HH2": _specs_HH("HH2"),
+                                      "HE1": _specs_HH("HE1")}
 
 
 def _task(t):
@@ -396,6 +400,47 @@ def case_HH1(n_seeds=5):
 def case_HH2(n_seeds=5):
     return _case_HH("HH2", hgen.nonlin_common, n_seeds,
                     "Confusión no lineal observada: X1…X6 dependen de Z0 y Z0²")
+
+
+def case_HE1(n_seeds=10):
+    """IT11-6 (INFO): DAG lineal gaussiano con latentes y 3 entornos del usuario que desplazan
+    nodos observados (y a veces un latente). Mide la clase 1, en especial la vía de invarianza."""
+    from statsmodels.stats.proportion import proportion_confint
+    outs = _pmap(SPEC_BUILDERS["HE1"](n_seeds))
+    n1 = ok1 = rev1 = lat1 = 0
+    n1_inv = ok1_inv = 0
+    tgt = hit = 0
+    for s, (h, _) in enumerate(outs):
+        df, W, latp, _, shifted = hgen.env_tabular(level_h.sd(s))
+        ix = {c: i for i, c in enumerate(df.columns)}
+        c1 = set()
+        for r in h.to_dict("records"):
+            a, b = ix[r["source"]], ix[r["target"]]
+            adj = W[a, b] != 0 or W[b, a] != 0
+            corr = W[a, b] != 0
+            lat = (not adj) and frozenset((a, b)) in latp
+            EDGES_INFO.append({"case": "HE1", "clase": int(r["clase"]), "correct": bool(corr),
+                               "exists": bool(adj), "latent": bool(lat), "source": r["source"],
+                               "target": r["target"], "lag": int(r["lag"]),
+                               "subestado_clase5": str(r.get("subestado_clase5", "") or ""),
+                               "eje_C": str(r.get("eje_C", ""))})
+            if int(r["clase"]) == 1:
+                c1.add((a, b))
+                n1 += 1; ok1 += int(corr); rev1 += int(W[b, a] != 0); lat1 += int(lat)
+                if str(r.get("eje_C", "")) == "descartada[invarianza]":
+                    n1_inv += 1; ok1_inv += int(corr)
+        for a, b in np.argwhere(W != 0):
+            if int(a) in shifted:
+                tgt += 1; hit += int((int(a), int(b)) in c1)
+    lo, hi = proportion_confint(ok1, n1, method="wilson") if n1 else (np.nan, np.nan)
+    note = (f"clase 1: {ok1}/{n1} correctas (invertidas {rev1}, latentes {lat1}); vía invarianza: "
+            f"{ok1_inv}/{n1_inv}; recall en aristas con fuente desplazada: {hit}/{tgt}; "
+            f"Wilson 95 % [{lo:.3f}, {hi:.3f}]")
+    return [_info("HE1", "class1_edges", n1, n_seeds, note),
+            _info("HE1", "precision_class1", ok1 / n1 if n1 else float("nan"), n_seeds, note),
+            _info("HE1", "precision_class1_wilson_lo95", lo, n_seeds, note),
+            _info("HE1", "class1_reversed", rev1, n_seeds, note),
+            _info("HE1", "recall_class1_shifted_source", hit / tgt if tgt else float("nan"), n_seeds, note)]
 
 
 def _skip(case, req, why):
@@ -650,10 +695,10 @@ CASES: dict[str, Callable[..., list[CaseResult]]] = {
     "HB2": _skip("HB2", "R69", "quiebres como entornos (prueba focal y TOST)"),
     "HP1": _skip("HP1", "R70", "panel como entornos (unit_col)"),
     "HA1": _skip("HA1", "R71", "anclas exógenas declaradas (domains con exogeno=True)"),
-    "HH1": case_HH1, "HH2": case_HH2,
+    "HH1": case_HH1, "HH2": case_HH2, "HE1": case_HE1,
     "H10p": case_H10p,
 }
-DEFAULT_SEEDS = {"HR1": 2, "H10p": 1}
+DEFAULT_SEEDS = {"HR1": 2, "H10p": 1, "HE1": 10}
 
 
 def class_table() -> pd.DataFrame:
