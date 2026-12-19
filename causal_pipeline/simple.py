@@ -35,17 +35,63 @@ YEAR_MIN, YEAR_MAX = 1800, 2200
 MIN_ROWS = 20
 
 
-def read_table(path: str | Path, hoja: str | int | None = None) -> pd.DataFrame:
-    """Lee CSV (detecta separador) o Excel (primera hoja o ``hoja``)."""
+DB_URL_ENV = "CAUSAL_DB_URL"  # cadena de conexión por variable de entorno (no en el código)
+SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+
+
+def _safe_url(url: str) -> str:
+    """La cadena de conexión sin contraseña (para mensajes de error)."""
+    try:
+        from sqlalchemy.engine import make_url
+        return make_url(url).render_as_string(hide_password=True)
+    except Exception:
+        return "<cadena de conexión>"
+
+
+def read_sql(consulta: str, conexion: str | None = None) -> pd.DataFrame:
+    """Lee una consulta SQL (o el nombre de una tabla) con SQLAlchemy.
+
+    ``conexion``: URL de SQLAlchemy (``sqlite:///datos.db``, ``postgresql://usuario@host/base``,
+    ``mssql+pyodbc://…``). Si no se da, se toma de la variable de entorno ``CAUSAL_DB_URL``,
+    para que la contraseña no quede en scripts ni en el historial. La contraseña nunca se imprime.
+    """
+    import os
+    try:
+        import sqlalchemy as sa
+    except ImportError as e:  # pragma: no cover
+        raise ImportError("leer SQL requiere sqlalchemy: pip install sqlalchemy") from e
+    url = conexion or os.environ.get(DB_URL_ENV)
+    if not url:
+        raise ValueError(f"falta la conexión: pase conexion=... o defina la variable {DB_URL_ENV}")
+    q = consulta.strip()
+    if re.fullmatch(r"[A-Za-z_][\w.]*", q):
+        q = f"SELECT * FROM {q}"
+    try:
+        eng = sa.create_engine(url)
+        with eng.connect() as con:
+            return pd.read_sql(sa.text(q), con)
+    except Exception as e:
+        raise ValueError(f"no se pudo leer de {_safe_url(url)}: {type(e).__name__}: "
+                         f"{str(e).replace(url, _safe_url(url))[:300]}") from None
+
+
+def read_table(path: str | Path, hoja: str | int | None = None,
+               consulta: str | None = None) -> pd.DataFrame:
+    """Lee CSV (detecta separador), Excel (primera hoja o ``hoja``), parquet o SQLite
+    (``consulta`` = SQL o nombre de tabla)."""
     path = Path(path)
     suf = path.suffix.lower()
+    if suf in SQLITE_SUFFIXES:
+        if not consulta:
+            raise ValueError("para una base SQLite indique la tabla o la consulta (consulta=...)")
+        return read_sql(consulta, "sqlite:///" + path.resolve().as_posix())
     if suf in (".xlsx", ".xlsm", ".xls"):
         return pd.read_excel(path, sheet_name=hoja if hoja is not None else 0)
     if suf in (".csv", ".txt", ".tsv"):
         return pd.read_csv(path, sep=None, engine="python")
     if suf == ".parquet":
         return pd.read_parquet(path)
-    raise ValueError(f"formato no soportado: {suf} (use .csv, .xlsx, .xls o .parquet)")
+    raise ValueError(f"formato no soportado: {suf} (use .csv, .xlsx, .xls, .parquet o .db)")
 
 
 def _is_year_column(s: pd.Series) -> bool:
@@ -170,14 +216,14 @@ def detectable_r(n_conf: int, m: int, z_size: int = 3, q: float = 0.05, power: f
     return float(np.tanh((norm.isf(a) + norm.isf(1 - power)) / np.sqrt(dof)))
 
 
-def _report(res, data: pd.DataFrame, avisos: list[str], tcol: str | None, path: Path) -> str:
+def _report(res, data: pd.DataFrame, avisos: list[str], tcol: str | None, name: str) -> str:
     h = res.hypotheses
     mode = res.config.get("mode", "")
     p = data.shape[1]
     n = len(data)
     conf_n = int(np.nanmedian(h["confirm_n"])) if len(h) and "confirm_n" in h else n // 2
     r_min = detectable_r(conf_n, p * (p - 1) // 2)
-    L = [f"# Reporte de causal_pipeline: `{path.name}`", ""]
+    L = [f"# Reporte de causal_pipeline: `{name}`", ""]
     L.append(f"- **Datos:** {n} filas × {p} variables; modo **{'series de tiempo' if mode == 'timeseries' else 'tabular'}**"
              + (f" (tiempo: columna `{tcol}`)" if tcol else "") + ".")
     L.append(f"- **Qué puede detectar este tamaño de muestra:** relaciones con correlación parcial "
@@ -240,19 +286,31 @@ def _report(res, data: pd.DataFrame, avisos: list[str], tcol: str | None, path: 
     return "\n".join(L) + "\n"
 
 
-def analizar(path: str | Path, out: str | Path | None = None, hoja: str | int | None = None,
-             col_tiempo: str | None = None, entornos: str | None = None, seed: int = 0,
-             **kwargs):
-    """Analiza un archivo con solo su ruta. Devuelve el ``HypothesisResult``.
+def _load(fuente, hoja, consulta, conexion) -> tuple[pd.DataFrame, str, Path | None]:
+    """(tabla cruda, nombre para el reporte, ruta del archivo o None)."""
+    if isinstance(fuente, pd.DataFrame):
+        df = fuente.copy()
+        if not isinstance(df.index, pd.RangeIndex):
+            df = df.reset_index()
+        return df, "DataFrame", None
+    if fuente is None:
+        if not consulta:
+            raise ValueError("indique un archivo, un DataFrame o una consulta SQL (consulta=...)")
+        return read_sql(consulta, conexion), "consulta SQL", None
+    path = Path(fuente)
+    if conexion is not None and path.suffix.lower() not in SQLITE_SUFFIXES:
+        raise ValueError("conexion=... solo se usa con consulta SQL y sin archivo")
+    return read_table(path, hoja, consulta), path.name, path
 
-    ``out``: carpeta de salida (por defecto ``<archivo>_resultados`` junto al archivo).
-    ``entornos``: columna categórica de entornos declarados por el usuario (opcional).
-    ``kwargs`` pasa opciones a ``generate_hypotheses`` (para usuarios avanzados).
-    """
+
+def run(fuente=None, hoja: str | int | None = None, col_tiempo: str | None = None,
+        entornos: str | None = None, seed: int = 0, consulta: str | None = None,
+        conexion: str | None = None, **kwargs):
+    """Lee, prepara y corre el pipeline sin escribir nada. Devuelve (resultado, datos, avisos,
+    columna de tiempo, nombre de la fuente, ruta o None)."""
     from .hypotheses import generate_hypotheses
 
-    path = Path(path)
-    raw = read_table(path, hoja)
+    raw, name, path = _load(fuente, hoja, consulta, conexion)
     data, avisos, tcol, env = prepare(raw, col_tiempo, entornos)
     opts: dict = {}
     if tcol is not None:
@@ -268,7 +326,50 @@ def analizar(path: str | Path, out: str | Path | None = None, hoja: str | int | 
         warnings.simplefilter("ignore")
         res = generate_hypotheses(data, mode=mode, environments=env if env is not None else "auto",
                                   seed=seed, **opts)
-    out = Path(out) if out is not None else path.with_name(path.stem + "_resultados")
+    return res, data, avisos, tcol, name, path
+
+
+def analizar(fuente=None, out: str | Path | None = None, hoja: str | int | None = None,
+             col_tiempo: str | None = None, entornos: str | None = None, seed: int = 0,
+             consulta: str | None = None, conexion: str | None = None, **kwargs):
+    """Analiza datos con solo su fuente y escribe ``reporte.md`` y las tablas. Devuelve el
+    ``HypothesisResult``.
+
+    ``fuente``: ruta (CSV, Excel, parquet o SQLite), un DataFrame o None con ``consulta``.
+    ``consulta`` + ``conexion`` (o la variable ``CAUSAL_DB_URL``): lee de una base SQL.
+    ``out``: carpeta de salida (por defecto ``<archivo>_resultados`` junto al archivo, o
+    ``resultados_causal`` en la carpeta actual). ``entornos``: columna de entornos declarados.
+    ``kwargs`` pasa opciones a ``generate_hypotheses`` (para usuarios avanzados).
+    """
+    res, data, avisos, tcol, name, path = run(fuente, hoja, col_tiempo, entornos, seed,
+                                               consulta, conexion, **kwargs)
+    if out is not None:
+        out = Path(out)
+    elif path is not None:
+        out = path.with_name(path.stem + "_resultados")
+    else:
+        out = Path("resultados_causal")
     res.write_outputs(out)
-    (out / "reporte.md").write_text(_report(res, data, avisos, tcol, path), encoding="utf-8")
+    (out / "reporte.md").write_text(_report(res, data, avisos, tcol, name), encoding="utf-8")
     return res
+
+
+POWERBI_COLUMNS = ("rank_evidence", "source", "target", "lag", "clase", "clase_label", "eje_A",
+                   "eje_B", "eje_C", "dep_q", "effect_confirm", "effect_ci_low", "effect_ci_high",
+                   "hypothesis_text", "supuestos_requeridos", "diagnosticos_fallidos",
+                   "subestado_clase5")
+
+
+def tabla_powerbi(dataset: pd.DataFrame, col_tiempo: str | None = None,
+                  entornos: str | None = None, seed: int = 0, **kwargs) -> pd.DataFrame:
+    """Para el paso «Ejecutar script de Python» de Power BI (o cualquier DataFrame):
+    devuelve la tabla de hipótesis con columnas legibles, sin escribir archivos.
+
+    En Power BI::
+
+        import causal_pipeline as cp
+        hipotesis = cp.tabla_powerbi(dataset)
+    """
+    res = run(dataset, None, col_tiempo, entornos, seed, **kwargs)[0]
+    h = res.hypotheses
+    return h[[c for c in POWERBI_COLUMNS if c in h.columns]].reset_index(drop=True)

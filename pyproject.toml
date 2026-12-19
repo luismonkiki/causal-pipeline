@@ -39,7 +39,7 @@ r = []  # grf, tmle3, rdrobust se instalan vía rpy2
 dev = ["pytest>=7.0", "ruff>=0.1"]
 bench = ["gadjid>=0.1,<0.2", "CausalDisco>=0.3,<0.4", "pgmpy>=1.0,<1.3"]
 xai = ["xgboost>=2.0", "shap>=0.43"]
-data = ["polars>=0.20", "pyarrow>=14.0", "openpyxl>=3.1"]  # openpyxl: tipo de cambio en Excel (IT11-1)
+data = ["polars>=0.20", "pyarrow>=14.0", "openpyxl>=3.1", "sqlalchemy>=2.0"]  # openpyxl: Excel (IT11-1); sqlalchemy: SQL (IT11-9)
 icp = ["causalicp>=0.1.1,<0.2"]  # ICP completo (R41, opcional; BSD-3)
 
 [project.scripts]

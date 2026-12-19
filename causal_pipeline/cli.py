@@ -444,26 +444,36 @@ def hypotheses_cmd(data_path, mode, env_col, confirm_frac, confirm_method, out_d
 
 
 @main.command("analizar")
-@click.argument("data_path", type=click.Path(exists=True))
+@click.argument("data_path", type=click.Path(exists=True), required=False)
 @click.option("--out", "out_dir", type=click.Path(), default=None,
               help="Carpeta de salida (por defecto <archivo>_resultados)")
 @click.option("--hoja", type=str, default=None, help="Hoja de Excel (por defecto la primera)")
 @click.option("--tiempo", "col_tiempo", type=str, default=None,
               help="Columna de tiempo (por defecto se detecta sola)")
 @click.option("--entornos", type=str, default=None, help="Columna categórica de entornos")
+@click.option("--sql", "consulta", type=str, default=None,
+              help="Consulta SQL o nombre de tabla (con una base .db o con --conexion / CAUSAL_DB_URL)")
+@click.option("--conexion", type=str, default=None,
+              help="URL de SQLAlchemy; mejor defina CAUSAL_DB_URL para no dejar la contraseña en el historial")
 @click.option("--seed", type=int, default=0)
-def analizar_cmd(data_path, out_dir, hoja, col_tiempo, entornos, seed):
-    """Analiza un archivo (CSV o Excel) con solo su ruta: variables en la primera fila y, si son
-    series, una columna de años o fechas. Escribe reporte.md y las tablas de hipótesis."""
+def analizar_cmd(data_path, out_dir, hoja, col_tiempo, entornos, consulta, conexion, seed):
+    """Analiza datos con solo su fuente: un archivo (CSV, Excel, parquet o SQLite) o una consulta
+    SQL. Variables en la primera fila y, si son series, una columna de años o fechas. Escribe
+    reporte.md y las tablas de hipótesis."""
     from .simple import analizar
     try:
-        res = analizar(data_path, out=out_dir, hoja=hoja, col_tiempo=col_tiempo,
-                       entornos=entornos, seed=seed)
-    except (ValueError, KeyError) as e:
+        analizar(data_path, out=out_dir, hoja=hoja, col_tiempo=col_tiempo, entornos=entornos,
+                 seed=seed, consulta=consulta, conexion=conexion)
+    except (ValueError, KeyError, ImportError) as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(2)
     from pathlib import Path as _P
-    out = _P(out_dir) if out_dir else _P(data_path).with_name(_P(data_path).stem + "_resultados")
+    if out_dir:
+        out = _P(out_dir)
+    elif data_path:
+        out = _P(data_path).with_name(_P(data_path).stem + "_resultados")
+    else:
+        out = _P("resultados_causal")
     click.echo((out / "reporte.md").read_text(encoding="utf-8"))
     click.echo(f"Resultados en: {out}")
 

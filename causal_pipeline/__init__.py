@@ -4,8 +4,8 @@ from .discovery.prior import PriorKnowledge
 from .api import Budget, DiscoveryError, DiscoveryResult, discover
 from .evaluation.metrics import evaluate
 from .hypotheses import HypothesisResult, generate_hypotheses
-from .simple import analizar
+from .simple import analizar, tabla_powerbi
 
 __all__ = ["discover", "evaluate", "CausalGraph", "Edge", "Mark", "PriorKnowledge", "Budget",
            "DiscoveryResult", "DiscoveryError", "enumerate_mec", "mec_size",
-           "generate_hypotheses", "HypothesisResult", "analizar"]
+           "generate_hypotheses", "HypothesisResult", "analizar", "tabla_powerbi"]

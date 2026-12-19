@@ -92,6 +92,39 @@ res = cp.analizar("datos.xlsx")      # o .csv
 - **Limpieza:** las columnas de texto, las constantes y las filas incompletas se descartan, con aviso.
 - **Opciones:** `--hoja`, `--tiempo <columna>` (si la detección falla) y `--entornos <columna>` (grupos declarados por el usuario).
 
+#### Desde una base SQL
+
+```
+# SQLite: el archivo y la tabla (o una consulta)
+causal-pipeline analizar ventas.db --sql "SELECT fecha, precio, demanda FROM mensual"
+
+# PostgreSQL, MySQL o SQL Server: la conexión va en una variable de entorno, no en el comando
+set CAUSAL_DB_URL=postgresql://usuario:contraseña@servidor/base
+causal-pipeline analizar --sql "SELECT * FROM indicadores"
+```
+
+```python
+cp.analizar(consulta="SELECT * FROM indicadores")            # usa CAUSAL_DB_URL
+cp.analizar(df)                                              # o un DataFrame que ya tengas
+```
+
+- **Conexión:** es una URL de SQLAlchemy. Cada motor necesita su conector: `psycopg2` (PostgreSQL), `pymysql` (MySQL) o `pyodbc` (SQL Server).
+- **Contraseña:** nunca se imprime; en los errores aparece oculta.
+- **Volumen:** para tablas muy grandes, conviene agregar o filtrar en la consulta (por ejemplo, por mes o por unidad) y no traer millones de filas crudas. La consulta define qué es una observación.
+
+#### Desde Power BI
+
+En Power BI Desktop: **Transformar datos → Transformar → Ejecutar script de Python**, con el Python donde está instalado `causal_pipeline` (Archivo → Opciones → Scripting de Python):
+
+```python
+import causal_pipeline as cp
+hipotesis = cp.tabla_powerbi(dataset)
+```
+
+- **Resultado:** Power BI recibe la tabla `hipotesis` (clase, ejes, efecto con su IC, texto, supuestos y diagnósticos fallidos), lista para filtrar y graficar.
+- **Tiempo:** cada actualización del informe vuelve a correr el análisis. Con muchas variables conviene correrlo aparte (`causal-pipeline analizar`) y cargar `hypotheses.csv` en Power BI.
+- **Límite de Power BI:** sus scripts de Python tienen un tiempo máximo. Para publicar en el servicio en línea hace falta una puerta de enlace personal.
+
 ### Descubrimiento desde Python
 
 ```python

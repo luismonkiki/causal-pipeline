@@ -80,3 +80,51 @@ def test_analizar_excel_years(tmp_path):
     analizar(p, out=tmp_path / "r", n_bootstrap=5)
     rep = (tmp_path / "r" / "reporte.md").read_text(encoding="utf-8")
     assert "series de tiempo" in rep and "`year`" in rep
+
+
+def _sqlite(tmp_path, df):
+    import sqlite3
+    db = tmp_path / "datos.db"
+    with sqlite3.connect(db) as con:
+        df.to_sql("medidas", con, index=False)
+    return db
+
+
+def test_sqlite_table_and_query(tmp_path):
+    rng = np.random.default_rng(4)
+    a, b, c = _chain(80, rng)
+    db = _sqlite(tmp_path, pd.DataFrame({"anio": range(1900, 1980), "a": a, "b": b, "c": c}))
+    t = simple.read_table(db, consulta="medidas")
+    assert list(t.columns) == ["anio", "a", "b", "c"] and len(t) == 80
+    q = simple.read_table(db, consulta="SELECT anio, a, b FROM medidas WHERE anio >= 1950")
+    assert list(q.columns) == ["anio", "a", "b"] and len(q) == 30
+    with pytest.raises(ValueError, match="tabla o la consulta"):
+        simple.read_table(db)
+
+
+def test_sql_env_url_and_password_hidden(tmp_path, monkeypatch):
+    rng = np.random.default_rng(5)
+    a, b, c = _chain(50, rng)
+    db = _sqlite(tmp_path, pd.DataFrame({"a": a, "b": b, "c": c}))
+    monkeypatch.setenv(simple.DB_URL_ENV, "sqlite:///" + db.resolve().as_posix())
+    assert len(simple.read_sql("medidas")) == 50
+    monkeypatch.delenv(simple.DB_URL_ENV)
+    with pytest.raises(ValueError, match="falta la conexión"):
+        simple.read_sql("medidas")
+    secret = "postgresql://usuario:CLAVE_SECRETA@127.0.0.1:1/base"
+    with pytest.raises((ValueError, ImportError)) as e:
+        simple.read_sql("medidas", secret)
+    assert "CLAVE_SECRETA" not in str(e.value)
+
+
+def test_analizar_dataframe_and_powerbi(tmp_path, monkeypatch):
+    rng = np.random.default_rng(6)
+    a, b, c = _chain(600, rng)
+    df = pd.DataFrame({"a": a, "b": b, "c": c})
+    monkeypatch.chdir(tmp_path)
+    analizar(df, n_bootstrap=10)
+    rep = (tmp_path / "resultados_causal" / "reporte.md").read_text(encoding="utf-8")
+    assert "`DataFrame`" in rep
+    t = simple.tabla_powerbi(df, n_bootstrap=10)
+    assert {"source", "target", "clase", "hypothesis_text"} <= set(t.columns)
+    assert not any(c.startswith("_") for c in t.columns)
